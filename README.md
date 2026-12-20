@@ -45,7 +45,7 @@ rua_vlm/
   checks.py        step 0 consistency checks (vocab, template stability, tool format)
   cli.py           `rua` command
 configs/           study.yaml (full), smoke.yaml (tiny)
-infra/             setup scripts, RunPod step scripts with a spend guard
+infra/             setup scripts; steps/ (one script per cloud step); modal_app.py (runs them on Modal)
 tests/             unit + integration tests on a tiny tokenizer and a mock sim (no GPU needed)
 ```
 
@@ -55,29 +55,40 @@ license is not stated.
 
 ## Steps
 
-Every GPU step needs an explicit go-ahead on price first. Prices are estimates until step 0 measures them.
+Cloud steps run on [Modal](https://modal.com) through `infra/modal_app.py`. Each command first
+prints its machine, hourly price and a hard cap in hours and dollars, and starts nothing without
+`--confirm`. A step is stopped at its cap (results so far are kept), and every step resumes if
+re-run. The scripts in `infra/steps/` also run on any Linux GPU machine.
 
-| Step | Command | Est. cost |
-|---|---|---|
-| 0. Cost test (1x A100, ~4 h, auto-stops) | `bash infra/runpod/cost_test.sh` | ~$5-7 |
-| 1. Convert Neso-18K | `rua neso18k convert <shards> data/neso18k` | free (CPU) |
-| 2. SFT | `bash infra/runpod/sft.sh` | ~$21 |
-| 3. Eval SFT | `bash infra/runpod/eval.sh <ckpt>` | ~$10 |
-| 4. Top-k overlap check | `rua overlap ...` | ~$0-2 |
-| 5. Semi-OPD rollouts x3 seeds | `SEED=<s> ROUND=<r> bash infra/runpod/rollout.sh` | ~$20 |
-| 6. Score + distill x3 | `bash infra/runpod/score_and_distill.sh` | ~$39 |
-| 7. Eval x3 + report | `bash infra/runpod/eval.sh ...; rua report` | ~$31 |
-| 8. Mac export + timing | `bash infra/setup_mac.sh; rua mac export ...; rua mac bench ...` | free |
+```
+pip install -e ".[cloud]" && modal setup      # once, on the laptop
+```
 
-Total ≈ **$125** (`rua cost project --config configs/study.yaml`). After step 0,
-`rua cost measure runs/cost_test` replaces the estimates with measured throughput.
+| Step | Command (`modal run infra/modal_app.py::...`) | Machine | Est. cost |
+|---|---|---|---|
+| 0. Cost test (~4 h) | `cost_test --confirm` | A100 | ~$14 |
+| 1. Convert Neso-18K + SFT | `sft --confirm` | A100 | ~$56 |
+| 2. Eval SFT | `evaluate --ckpt checkpoints/sft/final --label sft --confirm` | L4 + 16 cores | ~$26 |
+| 3–4. Semi-OPD, per seed (3 rounds; overlap check in seed 0 round 1) | `semi_opd --seed 0 --confirm` (then 1, 2) | both | ~$53 each |
+| 5. Eval Semi-OPD, per seed | `evaluate --ckpt checkpoints/semi_opd/s0/r3/final --label semi_opd_s0 --confirm` | L4 + 16 cores | ~$26 each |
+| 6. Report | `modal volume get rua-runs runs ./runs && rua report` | laptop | free |
+| 7. Mac export + timing | `bash infra/setup_mac.sh; rua mac export ...; rua mac bench ...` | M2 Air | free |
+
+Total ≈ **$333** at Modal list prices (`rua --config configs/study.yaml cost project`). Modal's
+Starter plan includes $30 of free compute a month. After step 0, `rua cost measure` replaces the
+estimates with measured throughput, and the projection is redone before anything else runs.
+
+Machines (must match `PricesConfig`): **gpu** = A100 80GB + 8 cores + 48 GiB ($3.45/h);
+**sim** = L4 + 16 cores + 32 GiB ($1.75/h). Data, checkpoints and runs live on the Modal Volume
+`rua-runs`; model weights are cached on `rua-hf`. Training writes a resumable checkpoint every
+30 minutes, so a preempted or time-capped run continues where it stopped.
 
 ## Development
 
 ```
-pip install -e ".[dev,train]"
-pytest -q          # runs on CPU, no simulator or HF access needed
-ruff check rua_vlm
+pip install -e ".[dev,train,cloud]"
+pytest -q          # runs on CPU, no simulator, GPU or Modal account needed
+ruff check rua_vlm tests infra/modal_app.py
 ```
 
 ## Not yet verified (checked by `rua check` in step 0)
@@ -86,5 +97,6 @@ ruff check rua_vlm
 * SGLang logprob response details; alignment uses token ids with a safety margin.
 * Qwen3.5 chat template prefix stability and teacher/student vocab equality.
 * mlx-vlm API names; LIBERO closed-loop on macOS.
+* EGL rendering inside Modal containers (falls back to `MUJOCO_GL=osmesa`, slower); the Modal image has not been built yet.
 * The teacher's tool list is approximated with Neso's MCP tool schemas (Codex adds its own wrapper).
 * Neso-27B writes ~1K tokens per turn over ~40 turns, so only 8 turns per episode are scored.

@@ -1,0 +1,24 @@
+# Sourced by every step script. Provider-neutral: the scripts run from the repo root on any Linux
+# GPU machine where infra/setup_gpu.sh (SGLANG=1) and infra/setup_sim.sh have run. On Modal,
+# infra/modal_app.py runs them inside its image, with data/, checkpoints/ and runs/ on a Volume,
+# and enforces the time and dollar caps. Nothing here creates or rents anything.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+ROOT=$PWD
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1   # one BLAS thread per sim process
+export PYTHONPATH="$ROOT:$ROOT/third_party/neso:${PYTHONPATH:-}" MUJOCO_GL=${MUJOCO_GL:-egl}
+RUA="$ROOT/.venv/bin/python -m rua_vlm.cli"                     # training, scoring, reports
+SIM="$ROOT/.venv-libero/bin/python -m rua_vlm.cli"              # rollouts / eval (LIBERO, LIBERO-PRO)
+SIM_PLUS="$ROOT/.venv-libero-plus/bin/python -m rua_vlm.cli"    # eval on LIBERO-plus
+mkdir -p logs data checkpoints runs
+
+serve() {  # serve <model> <port> <mem fraction> [extra sglang args]; waits until healthy
+  local model=$1 port=$2 frac=$3; shift 3
+  "$ROOT/.venv-sglang/bin/python" -m sglang.launch_server --model-path "$model" --port "$port" --host 127.0.0.1 \
+    --mem-fraction-static "$frac" --context-length 65536 --enable-multimodal "$@" > "logs/sglang_$port.log" 2>&1 &
+  echo $! > "logs/sglang_$port.pid"
+  for _ in $(seq 1 180); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && return 0; sleep 10; done
+  echo "SGLang on $port did not come up; see logs/sglang_$port.log" >&2; return 1
+}
+unserve() { [ -f "logs/sglang_$1.pid" ] && kill "$(cat "logs/sglang_$1.pid")" 2>/dev/null || true; sleep 5; }
+trap 'unserve 30000; unserve 30001' EXIT

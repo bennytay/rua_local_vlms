@@ -9,7 +9,7 @@ so SGLang's radix cache makes turn t+1 cost little more than its new tokens.
 Output: scored sample shards (rua_vlm.data.samples) whose `teacher` field holds the arrays the
 distillation loss needs. Token alignment between teacher and student is checked downstream.
 
-Backends: `SGLangScorer` (the A100 pod) and `HFScorer` (reference implementation, tests).
+Backends: `SGLangScorer` (the A100 machine) and `HFScorer` (reference implementation, tests).
 """
 
 from __future__ import annotations

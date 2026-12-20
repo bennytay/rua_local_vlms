@@ -22,7 +22,7 @@ sim:
   max_actions: 200          # Neso's LIBERO evaluation limit
   max_turns: 120
   resolution: 256
-  workers: 8
+  workers: 16                # one per sim-machine core
 
 sft:                        # step 1: SFT warm start on Neso-18K
   data: data/neso18k_samples
@@ -66,7 +66,13 @@ mac:
   subset_episodes: 300
   output: runs/mac
 
-prices:                     # $/h, RunPod community, checked 2026-12-20; refresh before renting
-  a100_80gb: 1.29
-  rtx_4090: 0.34
-  h100_80gb: 2.39
+prices:                     # Modal $/h, modal.com/pricing, checked 2026-12-20; refresh before running
+  a100_80gb: 2.689
+  l4: 0.742
+  h100: 4.291
+  cpu_core: 0.0472
+  memory_gib: 0.0080
+  gpu_machine_cores: 8
+  gpu_machine_gib: 48
+  sim_machine_cores: 16
+  sim_machine_gib: 32

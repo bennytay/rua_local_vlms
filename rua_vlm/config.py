@@ -43,7 +43,7 @@ class SimConfig:
     max_actions: int = 200  # Neso's LIBERO evaluation limit (neso.rollout.LIBERO_MAX_ACTIONS)
     max_turns: int = 120  # model calls per episode, including ones without an action
     resolution: int = 256
-    workers: int = 8  # parallel simulator processes
+    workers: int = 16  # parallel simulator processes, one per sim-machine core
 
 
 @dataclass
@@ -113,11 +113,31 @@ class MacConfig:
 
 @dataclass
 class PricesConfig:
-    """$/hour used by the cost projection; refresh from the provider before renting."""
+    """Modal list prices in $/hour (modal.com/pricing, checked 2026-12-20). Refresh before running.
 
-    a100_80gb: float = 1.29
-    rtx_4090: float = 0.34
-    h100_80gb: float = 2.39
+    Modal bills GPU, CPU cores and memory separately, per second, so each machine's rate is the sum.
+    The two machines here must match infra/modal_app.py.
+    """
+
+    a100_80gb: float = 2.689
+    l4: float = 0.742
+    h100: float = 4.291
+    cpu_core: float = 0.0472  # per physical core (2 vCPU)
+    memory_gib: float = 0.0080
+    # "gpu" machine: teacher scoring, SFT, distillation (and the cost test).
+    gpu_machine_cores: float = 8
+    gpu_machine_gib: float = 48
+    # "sim" machine: student serving + LIBERO workers for rollouts and evaluation.
+    sim_machine_cores: float = 16
+    sim_machine_gib: float = 32
+
+    @property
+    def gpu_machine(self) -> float:
+        return self.a100_80gb + self.gpu_machine_cores * self.cpu_core + self.gpu_machine_gib * self.memory_gib
+
+    @property
+    def sim_machine(self) -> float:
+        return self.l4 + self.sim_machine_cores * self.cpu_core + self.sim_machine_gib * self.memory_gib
 
 
 @dataclass

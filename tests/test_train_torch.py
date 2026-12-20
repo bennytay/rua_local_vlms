@@ -126,6 +126,34 @@ def test_trainer_reduces_sft_loss(encoder, tmp_path):
     assert (tmp_path / "final" / "toy.pt").exists() and (tmp_path / "train_log.jsonl").read_text()
 
 
+def test_trainer_resumes_from_last_checkpoint(encoder, tmp_path):
+    torch.manual_seed(0)
+    ep = _episode()
+    ep.images = [_png()] * 8
+    batch = collate([encoder.encode(s) for s in sft_samples(ep, ContextBuilder(ContextConfig()))], pad_id=0)
+    cfg = LoopConfig(lr=3e-2, grad_accum=1, total_steps=20, warmup_ratio=0.0, log_every=5)
+    first = Trainer(ToyLM(), encoder.processor.tokenizer, sft_loss, cfg, tmp_path)
+
+    def preempted():
+        for i in range(20):
+            if i == 8:
+                first.save_last()
+                raise KeyboardInterrupt
+            yield batch
+
+    with pytest.raises(KeyboardInterrupt):
+        first.fit(preempted())
+    weights = {n: p.detach().clone() for n, p in first.model.named_parameters()}
+    second = Trainer(ToyLM(), encoder.processor.tokenizer, sft_loss, cfg, tmp_path)
+    assert second.resumed and second.step == 8 and second.samples_seen == first.samples_seen
+    assert all(torch.equal(p, weights[n]) for n, p in second.model.named_parameters())
+    second.fit([batch] * 20)
+    assert second.step == 20 and second.done and not (tmp_path / "last").exists()
+    third = Trainer(ToyLM(), encoder.processor.tokenizer, sft_loss, cfg, tmp_path)
+    third.fit([batch] * 20)  # already finished: no more steps
+    assert third.step == 0
+
+
 def test_cosine_lr():
     assert cosine_lr(0, 100, 10, 1.0) == pytest.approx(0.1)
     assert cosine_lr(10, 100, 10, 1.0) == pytest.approx(1.0)

@@ -26,7 +26,7 @@ sim_deps() {  # venv
   uv pip install -q --python "$1/bin/python" "robosuite==1.4.1" "mujoco==3.3.7" "numpy==1.26.4" "bddl==1.0.1" \
     easydict "gym==0.25.2" termcolor future scipy jsonschema "mcp==2.3.0" uvicorn starlette anyio \
     "pyarrow<21" pyyaml pillow httpx "transformers>=5.12" huggingface_hub
-  uv pip install -q --python "$1/bin/python" --no-deps -e "$ROOT"
+  [ "${RUA_DEPS_ONLY:-0}" = 1 ] || uv pip install -q --python "$1/bin/python" --no-deps -e "$ROOT"
 }
 
 # --- LIBERO-PRO ------------------------------------------------------------------------------

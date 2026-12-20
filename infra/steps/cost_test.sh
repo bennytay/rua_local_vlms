@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Step 0: measure everything the budget depends on (one A100 80GB, ~4 h), then project the cost.
+# Outputs runs/cost_test/{neso18k_inspect.txt, checks.txt, measurements.json, projection.md}.
+source "$(dirname "$0")/common.sh"
+OUT=runs/cost_test; mkdir -p $OUT
+
+# 1. One Neso-18K shard: inspect, convert, and check tokenizers / templates / tool format.
+SHARD=$(.venv/bin/python - <<'PY'
+from huggingface_hub import hf_hub_download, list_repo_files
+files = sorted(f for f in list_repo_files("molinx-ai/Neso-18K", repo_type="dataset") if f.endswith(".parquet"))
+print(hf_hub_download("molinx-ai/Neso-18K", files[0], repo_type="dataset", local_dir="data/neso18k_raw"))
+PY
+)
+$RUA neso18k inspect "$SHARD" -n 2 | tee $OUT/neso18k_inspect.txt
+$RUA neso18k convert "$SHARD" data/neso18k_test --limit 300
+$SIM check --episodes data/neso18k_test --live | tee $OUT/checks.txt
+
+# 2. Neso-27B and the base student served side by side (bf16 teacher ~54 GB).
+serve molinx-ai/Neso-27B 30000 0.72
+serve Qwen/Qwen3.5-2B 30001 0.15
+
+# 3. Teacher sanity: 20 LIBERO-Spatial episodes in Neso's own context (published: 70.6%).
+$SIM -o model.max_new_tokens=8192 rollout --policy sglang:http://127.0.0.1:30000 \
+  --template-model molinx-ai/Neso-27B --prompt teacher --prefix data/neso18k_test/teacher_prefix.json \
+  --benchmark libero_spatial --per-task 2 --output $OUT/teacher_rollouts --workers 8 --stage teacher_check
+
+# 4. Student rollout throughput: 40 episodes with the untrained 2B (speed only, success ~0).
+T0=$(date +%s)
+$SIM rollout --policy sglang:http://127.0.0.1:30001 --benchmark libero_spatial --per-task 4 \
+  --first-init 1000000 --output $OUT/student_rollouts --workers 8 --stage cost_test
+ROLL_S=$(( $(date +%s) - T0 ))
+
+# 5. Teacher scoring throughput on those rollouts.
+$RUA teacher score --episodes $OUT/student_rollouts --output $OUT/scored \
+  --prefix data/neso18k_test/teacher_prefix.json --url http://127.0.0.1:30000
+unserve 30000; unserve 30001
+
+# 6. SFT and distillation throughput: 30 optimizer steps each.
+$RUA samples build data/neso18k_test --output data/neso18k_test_samples
+$RUA train sft --samples data/neso18k_test_samples --output $OUT/sft --max-steps 30
+$RUA train distill --samples $OUT/scored --init Qwen/Qwen3.5-2B --output $OUT/distill --max-steps 30
+
+# 7. Project the study's cost from what was measured.
+$RUA cost measure --rollouts $OUT/student_rollouts --rollout-wall-s $ROLL_S \
+  --scoring $OUT/scored/scoring_stats.json --sft-log $OUT/sft/train_log.jsonl \
+  --distill-log $OUT/distill/train_log.jsonl --output $OUT/measurements.json
+$RUA cost project --measurements $OUT/measurements.json | tee $OUT/projection.md
+$RUA report --root $OUT > $OUT/teacher_check.md || true
+rm -rf $OUT/sft/final $OUT/distill/final data/neso18k_raw   # throughput runs only

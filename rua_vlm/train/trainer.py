@@ -3,6 +3,11 @@
 fp32 master weights with bf16 autocast, AdamW, linear warmup + cosine decay, gradient
 accumulation and clipping, JSONL logs, and checkpoints that load straight into SGLang, MLX
 conversion or `transformers`. A 2B model trained this way needs ~35 GB, so one A100 80GB.
+
+Cloud GPUs can be preempted and runs have a time limit, so the loop also writes a resumable
+`last/` checkpoint (weights, optimizer, step) every `checkpoint_minutes`. A new Trainer on the same
+output directory picks it up and skips the batches already trained on (approximately: the skip is
+counted in samples read, so a resumed run may see a few hundred samples twice or not at all).
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ class LoopConfig:
     log_every: int = 10
     eval_every: int = 0
     save_every: int = 0
+    checkpoint_minutes: float = 30.0  # resumable last/ checkpoint; 0 = never
     seed: int = 0
 
 
@@ -58,6 +64,12 @@ class Trainer:
         self.samples_seen = 0
         self._log = (self.output / "train_log.jsonl").open("a")
         self.device = next(model.parameters()).device
+        self._last_checkpoint = time.monotonic()
+        self.resumed = self._resume()
+
+    @property
+    def done(self) -> bool:
+        return (self.output / "final" / "trainer_state.json").exists()
 
     def fit(self, batches: Iterable[tuple[dict, dict]]) -> None:
         cfg = self.cfg
@@ -65,6 +77,9 @@ class Trainer:
         self.model.train()
         acc_stats: dict[str, float] = {}
         micro, t0, tokens = 0, time.perf_counter(), 0
+        if self.done:
+            log.info("%s already finished", self.output / "final")
+            return
         for inputs, meta in batches:
             inputs = {k: v.to(self.device) for k, v in inputs.items()}
             with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
@@ -98,7 +113,10 @@ class Trainer:
                 self.save(self.output / f"step-{self.step}")
             if self.step >= cfg.total_steps:
                 break
+            if cfg.checkpoint_minutes and time.monotonic() - self._last_checkpoint > 60 * cfg.checkpoint_minutes:
+                self.save_last()
         self.save(self.output / "final")
+        self._drop_last()
 
     def save(self, path: Path) -> None:
         from .modeling import mergeable
@@ -111,6 +129,42 @@ class Trainer:
         self.processor.save_pretrained(path)
         (path / "trainer_state.json").write_text(json.dumps({"step": self.step}))
         log.info("saved %s", path)
+
+    # --- resuming -------------------------------------------------------------------------
+
+    def save_last(self) -> None:
+        """Weights + optimizer + counters, written to a temp dir then renamed (never half-written)."""
+        import shutil
+
+        tmp, last = self.output / "last.tmp", self.output / "last"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        trainable = {n: p.detach().cpu() for n, p in self.model.named_parameters() if p.requires_grad}
+        torch.save({"params": trainable, "optimizer": self.optimizer.state_dict(), "step": self.step,
+                    "samples_seen": self.samples_seen}, tmp / "state.pt")
+        shutil.rmtree(last, ignore_errors=True)
+        tmp.rename(last)
+        self._last_checkpoint = time.monotonic()
+        log.info("resumable checkpoint at step %d", self.step)
+
+    def _resume(self) -> bool:
+        path = self.output / "last" / "state.pt"
+        if not path.exists() or self.done:
+            return False
+        state = torch.load(path, map_location="cpu", weights_only=False)
+        params = dict(self.model.named_parameters())
+        with torch.no_grad():
+            for name, value in state["params"].items():
+                params[name].copy_(value.to(params[name].device))
+        self.optimizer.load_state_dict(state["optimizer"])
+        self.step, self.samples_seen = state["step"], state["samples_seen"]
+        log.info("resumed from step %d (%d samples seen)", self.step, self.samples_seen)
+        return True
+
+    def _drop_last(self) -> None:
+        import shutil
+
+        shutil.rmtree(self.output / "last", ignore_errors=True)
 
     def _write(self, record: dict) -> None:
         log.info(" ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in record.items()))
