@@ -1,0 +1,28 @@
+# Step 0 pilot, on the RTX 5070 laptop (8 GB): scripted expert with camera frames -> VLM SFT -> DAgger.
+# Question it answers cheaply: does on-policy relabelling fix the drift SFT shows for a small VLM?
+inherit: study.yaml
+model:
+  student: Qwen/Qwen3.5-0.8B
+  max_new_tokens: 256
+sim:
+  workers: 6
+sft:
+  output: checkpoints/pilot_sft
+  turns_per_episode: 0        # expert episodes are short (~10 turns): use every turn
+  epochs: 2
+  lr: 1.0e-4                  # LoRA
+  batch_size: 2
+  grad_accum: 8
+  max_seq_len: 3072
+  lora_rank: 64
+  lora_alpha: 128
+pilot:
+  demos: 1000
+  dagger_rounds: 3
+  episodes_per_round: 300
+  beta: [0.5, 0.25, 0.0]
+eval:
+  suites: [libero_spatial, libero_pro_spatial]
+  episodes_per_task: 20
+  env_seeds: [0]
+  output: runs/pilot_eval

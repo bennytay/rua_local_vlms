@@ -1,0 +1,79 @@
+# "We must go smaller, part 2": one config for the whole study.
+# Every command reads this file, so prompts, context windows and tools stay identical across
+# SFT, rollouts, teacher scoring, evaluation and the Mac. Override per run with -o key=value.
+name: rua_local_vlms
+seed: 0
+
+context:
+  keep_observations: 1      # images from the latest tool result only (main + wrist, 2 x 64 tokens)
+  max_history_turns: 12     # older exchanges dropped; the init exchange is always kept
+  keep_reasoning_turns: 0   # earlier reasoning dropped from the prompt
+  tools: compact            # our short tool descriptions; teacher scoring always uses Neso's own
+  image_size: 256
+
+model:
+  student: Qwen/Qwen3.5-2B
+  teacher: molinx-ai/Neso-27B
+  dtype: bfloat16
+  max_new_tokens: 512
+  enable_thinking: true
+
+sim:
+  max_actions: 200          # Neso's LIBERO evaluation limit
+  max_turns: 120
+  resolution: 256
+  workers: 8
+
+sft:                        # step 1: SFT warm start on Neso-18K
+  data: data/neso18k_samples
+  output: checkpoints/sft
+  turns_per_episode: 8      # ~146K samples from 18,249 episodes; cost test checks the budget
+  include_subtasks: true
+  epochs: 1
+  lr: 1.0e-5
+  batch_size: 8
+  grad_accum: 4
+  max_seq_len: 4096
+  freeze_vision: true
+
+distill:                    # step 4: Semi-OPD (per seed)
+  rounds: 3
+  episodes_per_round: 1000
+  epochs_per_round: 2
+  turns_per_episode: 8      # turns scored per rollout; episodes run ~40 turns, so this is the cost knob
+  top_k: 32
+  loss: forward_kl_topk
+  clip: 10.0
+  success_fraction: 1.0     # step 3 trials 0.3 (score failures + 30% of successes)
+  lr: 1.0e-6
+  temperature: 1.0
+  teacher_backend: sglang
+  teacher_url: http://127.0.0.1:30000
+  output: checkpoints/semi_opd
+
+pilot:                      # step 0 pilot (optional): scripted expert, VLM SFT, DAgger
+  demos: 1000
+  dagger_rounds: 3
+  episodes_per_round: 300
+  beta: [0.5, 0.25, 0.0]
+  output: data/pilot
+
+eval:
+  suites: [libero_spatial, libero_pro_spatial, libero_plus_spatial]
+  episodes_per_task: 50
+  env_seeds: [0, 1, 2]
+  temperature: 1.0          # Neso's evaluation setting
+  top_p: 0.95
+  output: runs/eval
+
+mac:
+  precisions: [bf16, 8bit, 4bit]
+  latency_prompts: 100
+  closed_loop_episodes: 50
+  subset_episodes: 300
+  output: runs/mac
+
+prices:                     # $/h, RunPod community, checked 2026-12-20; refresh before renting
+  a100_80gb: 1.29
+  rtx_4090: 0.34
+  h100_80gb: 2.39

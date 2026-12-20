@@ -1,0 +1,18 @@
+# Tiny settings for dry runs on the mock world or a single GPU (no spend beyond minutes).
+inherit: study.yaml
+sim:
+  workers: 2
+  max_turns: 40
+sft:
+  turns_per_episode: 2
+  batch_size: 2
+  grad_accum: 1
+distill:
+  rounds: 1
+  episodes_per_round: 20
+  epochs_per_round: 1
+  batch_size: 2
+  grad_accum: 1
+eval:
+  episodes_per_task: 2
+  env_seeds: [0]

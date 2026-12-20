@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rua-vlm"
+version = "0.1.0"
+description = "We must go smaller, part 2: distil a 27B robot-use VLM into a 2B agent that runs on an M2 MacBook Air"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+# Core: what the simulator interpreter needs to run the agent loop and write episodes.
+# Torch, transformers and the simulators are extras so each venv installs only what it uses.
+dependencies = [
+  "numpy>=1.26",
+  "pillow>=10",
+  "pyyaml>=6",
+  "pyarrow>=15",
+  "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+# LIBERO venv: Neso's environment layer (installed from third_party/neso) plus its MCP pins.
+sim = ["jsonschema>=4.20", "scipy>=1.11", "mcp>=2.3"]
+# GPU training / scoring venv.
+train = ["torch>=2.5", "transformers>=5.12", "accelerate>=1.0", "safetensors>=0.4", "peft>=0.13"]
+# Serving the student (vLLM) or the teacher (SGLang) is installed per pod; see infra/runpod.
+mac = ["mlx-vlm>=0.3", "psutil>=5.9"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+rua = "rua_vlm.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["rua_vlm*"]
+
+[tool.setuptools.package-data]
+rua_vlm = ["assets/*.json", "assets/*.md"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501", "B905"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "torch: needs torch (skipped when it is not installed)",
+  "sim: needs LIBERO and Neso (skipped when they are not installed)",
+]

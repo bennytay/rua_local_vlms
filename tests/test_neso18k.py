@@ -1,0 +1,60 @@
+import json
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from rua_vlm.data.neso18k import convert, convert_row, extract_instruction, inspect_rows
+from rua_vlm.episodes import read_episodes
+
+TASK = "pick up the black bowl on the ramekin and place it on the plate"
+
+
+def _row(i=1):
+    obs = [{"type": "text", "text": '{"task_success": false, "observation": {}}'},
+           {"type": "image", "image": "x"}, {"type": "image", "image": "y"}]
+    messages = [
+        {"role": "system", "content": "You are Codex."},
+        {"role": "developer", "content": [{"type": "text", "text": "Sandbox rules."}]},
+        {"role": "user", "content": "Connect to the configured MCP server `robot` and use its tools to control "
+                                    f"the robot and complete this task:\n{TASK}"},
+        {"role": "assistant", "content": "", "reasoning_content": "Initialise first.",
+         "tool_calls": [{"id": "a", "type": "function", "function": {"name": "mcp__robot__init", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "a", "content": obs},
+        {"role": "assistant", "content": "", "reasoning": "Go down.",
+         "tool_calls": [{"id": "b", "type": "function", "function": {
+             "name": "mcp__robot__move_by", "arguments": json.dumps({"eef_position_delta": [0, 0, -0.02]})}}]},
+        {"role": "tool", "tool_call_id": "b", "content": obs},
+        {"role": "assistant", "content": "Done."},
+    ]
+    return {"id": f"sft-{i:06d}", "messages": json.dumps(messages),
+            "images": [{"bytes": bytes([k]), "path": None} for k in range(4)]}
+
+
+def test_convert_row():
+    episode, prefix = convert_row(_row())
+    assert episode.instruction == TASK
+    assert [m["role"] for m in prefix] == ["system", "developer", "user"]
+    roles = [m["role"] for m in episode.messages]
+    assert roles == ["assistant", "tool", "assistant", "tool", "assistant"]
+    assert episode.messages[0]["tool_calls"][0]["function"] == {"name": "init", "arguments": {}}
+    assert episode.messages[2]["reasoning_content"] == "Go down."
+    assert episode.messages[1]["name"] == "init"
+    assert [p["index"] for p in episode.messages[3]["content"] if p["type"] == "image"] == [2, 3]
+    assert episode.images == [bytes([k]) for k in range(4)]
+    assert episode.meta["kind"] == "full" and episode.meta["num_actions"] == 1
+
+
+def test_convert_shard(tmp_path):
+    table = pa.Table.from_pylist([_row(1), _row(2)])
+    pq.write_table(table, tmp_path / "train-00000.parquet")
+    stats = convert(str(tmp_path / "train-00000.parquet"), str(tmp_path / "out"))
+    assert stats["converted"] == 2
+    prefix = json.loads((tmp_path / "out" / "teacher_prefix.json").read_text())
+    assert prefix["tool_prefix"] == "mcp__robot__" and prefix["instruction"] == TASK
+    assert len(list(read_episodes(tmp_path / "out"))) == 2
+    assert "roles" in inspect_rows(str(tmp_path / "train-00000.parquet"), 1)
+
+
+def test_extract_instruction():
+    assert extract_instruction("blah complete this task:\npick up x") == "pick up x"
+    assert extract_instruction("pick up x") == "pick up x"

@@ -1,0 +1,25 @@
+# Generated or large: datasets, checkpoints, rollouts, teacher scores, MLX exports
+data/
+runs/
+checkpoints/
+outputs/
+wandb/
+*.safetensors
+*.bin
+*.pt
+*.npz
+*.parquet
+*.mp4
+!tests/fixtures/**
+
+__pycache__/
+*.pyc
+.venv*/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.DS_Store
+.env
+logs/
+third_party/neso/
+third_party/LIBERO*/
