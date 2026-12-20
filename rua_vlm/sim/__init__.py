@@ -1,9 +1,9 @@
 """Simulator sessions. Import concrete sessions from their modules; they need the simulator venv."""
 
-from .session import PrivilegedSession, RobotSession, SessionStatus, ToolResult
+from .session import RobotSession, SessionStatus, ToolResult
 from .suites import BENCHMARKS, EpisodeSpec, eval_episodes, get_benchmark
 
-__all__ = ["BENCHMARKS", "EpisodeSpec", "PrivilegedSession", "RobotSession", "SessionStatus", "ToolResult",
+__all__ = ["BENCHMARKS", "EpisodeSpec", "RobotSession", "SessionStatus", "ToolResult",
            "eval_episodes", "get_benchmark", "make_session"]
 
 

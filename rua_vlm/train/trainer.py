@@ -1,4 +1,4 @@
-"""A small single-GPU training loop shared by SFT, DAgger and Semi-OPD.
+"""A small single-GPU training loop shared by SFT and Semi-OPD.
 
 fp32 master weights with bf16 autocast, AdamW, linear warmup + cosine decay, gradient
 accumulation and clipping, JSONL logs, and checkpoints that load straight into SGLang, MLX

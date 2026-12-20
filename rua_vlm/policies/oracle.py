@@ -1,12 +1,8 @@
-"""The pilot's scripted expert: a closed-loop pick-and-place controller on privileged state.
+"""A privileged oracle for the mock world, used only by tests and smoke runs.
 
-It answers "what should the arm do next from *this* state?", so it can demonstrate whole
-episodes and also relabel any state the student reaches (DAgger). It acts through the same
-tools as the student, with the same argument names, in Neso's base frame.
-
-Its reasoning text is deliberately generic ("move above the bowl"): the student only sees images
-and the gripper pose, so a demonstration that quoted true object coordinates would teach it to
-invent numbers it cannot know.
+It reads the toy scene's true state and returns the next pick-and-place step through the same
+tools as the student, so the rollout, sample and training pipeline can be exercised end to end
+without a model, a GPU or the simulator. It is not part of the study.
 """
 
 from __future__ import annotations
@@ -93,14 +89,10 @@ def next_action(state: dict) -> Plan | None:
     return Plan("set_gripper", {"gripper": "close"}, "The fingers are around the rim. Close the gripper.")
 
 
-class ScriptedExpert:
-    """Privileged policy; `act` needs the session (it reads the true scene, not the prompt).
+class MockOracle:
+    """`act` needs the session (it reads the true scene, not the prompt). `noise` jitters move targets."""
 
-    `noise` jitters each move target (Gaussian, metres) so demonstrations from the same initial
-    state differ, and the student sees small corrections in its data.
-    """
-
-    name = "scripted_expert"
+    name = "mock_oracle"
 
     def __init__(self, noise: float = 0.0, seed: int = 0):
         self.noise = noise
@@ -108,18 +100,18 @@ class ScriptedExpert:
 
     def act(self, prompt: list[Message], images: list[bytes], tools: list[dict], *, session=None) -> PolicyOutput:
         if session is None:
-            raise ValueError("ScriptedExpert needs the session's privileged state")
+            raise ValueError("MockOracle needs a mock session")
         if not _initialized(prompt):
             return PolicyOutput(assistant_message("", "Start the episode.", [
-                {"id": "call_0", "function": {"name": "init", "arguments": {}}}]), format="scripted")
+                {"id": "call_0", "function": {"name": "init", "arguments": {}}}]), format="oracle")
         plan = next_action(session.privileged_state())
         if plan is None:
-            return PolicyOutput(assistant_message("The bowl is on the plate.", "The task looks done."), format="scripted")
+            return PolicyOutput(assistant_message("The bowl is on the plate.", "The task looks done."), format="oracle")
         args = dict(plan.args)
         if self.noise and "eef_position" in args:
             args["eef_position"] = _vec(np.asarray(args["eef_position"]) + self.rng.normal(0, self.noise, 3))
         call = {"id": "call_0", "function": {"name": plan.name, "arguments": args}}
-        return PolicyOutput(assistant_message("", plan.thought, [call]), format="scripted")
+        return PolicyOutput(assistant_message("", plan.thought, [call]), format="oracle")
 
 
 def _initialized(prompt: list[Message]) -> bool:

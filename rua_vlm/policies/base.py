@@ -30,5 +30,5 @@ class Policy(Protocol):
     name: str
 
     def act(self, prompt: list[Message], images: list[bytes], tools: list[dict], *, session=None) -> PolicyOutput:
-        """`session` is passed for privileged policies (the pilot's scripted expert) only."""
+        """`session` is passed for privileged policies (the mock-world oracle) only."""
         ...

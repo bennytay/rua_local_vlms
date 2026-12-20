@@ -2,7 +2,7 @@
 
 Columns: `id` (str), `messages` (JSON str, see rua_vlm.chat), `images` (list of PNG bytes,
 in dialogue order) and `meta` (JSON str: source, suite, task, init_state, success, timings, ...).
-Converted Neso-18K data, pilot demos, student rollouts and eval runs all use it, so every reader
+Converted Neso-18K data, student rollouts and eval runs all use it, so every reader
 (SFT, scoring, summaries) handles all of them.
 """
 

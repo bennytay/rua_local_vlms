@@ -1,6 +1,6 @@
 """Policies and how to build one from a short spec string.
 
-    scripted[:NOISE]             the pilot's privileged expert (NOISE: target jitter in metres)
+    oracle[:NOISE]               mock-world oracle for tests and smoke runs (NOISE: jitter in metres)
     sglang:http://host:30000     a model served by SGLang (student or teacher)
     mlx:/path/to/mlx-model       mlx-vlm on the Mac
     hf:/path/or/hub-id           transformers generate (reference, slow)
@@ -17,11 +17,11 @@ from .generators import Sampling
 def make_policy(spec: str, *, model: str, sampling: Sampling, enable_thinking: bool = True,
                 template_kwargs: dict | None = None) -> Policy:
     """`model` names the checkpoint whose chat template renders the prompt."""
-    if spec == "scripted" or spec.startswith("scripted:"):
-        from .scripted import ScriptedExpert
+    if spec == "oracle" or spec.startswith("oracle:"):
+        from .oracle import MockOracle
 
         noise = float(spec.partition(":")[2] or 0.0)
-        return ScriptedExpert(noise=noise, seed=sampling.seed or 0)
+        return MockOracle(noise=noise, seed=sampling.seed or 0)
     kind, _, target = spec.partition(":")
     from ..render import PromptRenderer
     from .model import ModelPolicy

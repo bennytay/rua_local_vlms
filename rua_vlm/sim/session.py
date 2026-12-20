@@ -2,8 +2,7 @@
 
 A session is one episode. `call(name, args)` runs a tool and returns what the model sees next
 (text + images), exactly as Neso's MCP server formats it. Sessions also expose bookkeeping the
-model never sees (success, action count) and, for the pilot's scripted expert only, privileged
-simulator state.
+model never sees (success, action count).
 """
 
 from __future__ import annotations
@@ -52,8 +51,3 @@ class RobotSession(Protocol):
 
     def close(self) -> None: ...
 
-
-class PrivilegedSession(RobotSession, Protocol):
-    """Sessions that can show a scripted expert the true scene (pilot only)."""
-
-    def privileged_state(self) -> dict[str, Any]: ...

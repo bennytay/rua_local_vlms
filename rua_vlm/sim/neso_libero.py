@@ -34,7 +34,7 @@ class NesoLiberoSession:
 
     `init_state` below FRESH_LAYOUT_OFFSET picks one of LIBERO's 50 official initial states (the
     evaluation protocol). At or above it, it seeds a fresh layout sampled from the task's BDDL
-    regions, so training rollouts (pilot demos, Semi-OPD) never see an evaluation start.
+    regions, so training rollouts (Semi-OPD) never see an evaluation start.
     """
 
     def __init__(self, suite: str, task: str | int, init_state: int | list[float] = 0, *,
@@ -134,11 +134,6 @@ class NesoLiberoSession:
     def outcome(self) -> dict:
         """Neso's outcome snapshot (progress metrics, peak progress, failure reason)."""
         return dict(self._outcome)
-
-    def privileged_state(self) -> dict[str, Any]:
-        from .privileged import libero_privileged_state
-
-        return libero_privileged_state(self.backend)
 
     def close(self) -> None:
         if self._closed:

@@ -1,4 +1,4 @@
-"""Supervised fine-tuning of the student on sample shards (Neso-18K, pilot demos or DAgger labels)."""
+"""Supervised fine-tuning of the student on sample shards (Neso-18K)."""
 
 from __future__ import annotations
 

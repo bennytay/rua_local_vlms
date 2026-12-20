@@ -1,10 +1,10 @@
 """`rua`: one command line for every step of the study. Each subcommand is a thin wrapper.
 
     rua neso18k inspect|convert      Neso-18K -> episodes (+ teacher_prefix.json)
-    rua samples build                episodes -> SFT / DAgger sample shards
-    rua rollout                      play episodes with a policy (student, expert, DAgger mix)
+    rua samples build                episodes -> SFT sample shards
+    rua rollout                      play episodes with a policy (student or teacher)
     rua eval                         rollout over the evaluation benchmarks, one dir per cell
-    rua train sft                    SFT (Neso-18K, pilot demos, DAgger aggregate)
+    rua train sft                    SFT on Neso-18K
     rua teacher score                Neso-27B top-k scores on student rollouts (Semi-OPD)
     rua train distill                one Semi-OPD training round on scored samples
     rua overlap                      teacher/student top-k overlap (step 3)
@@ -50,7 +50,7 @@ def cmd_neso18k(args, cfg: StudyConfig) -> None:
 
 def cmd_samples(args, cfg: StudyConfig) -> None:
     from .context import ContextBuilder
-    from .data.samples import label_samples, sft_samples, write_samples
+    from .data.samples import sft_samples, write_samples
     from .episodes import read_episodes
 
     builder = ContextBuilder(cfg.context)
@@ -59,15 +59,12 @@ def cmd_samples(args, cfg: StudyConfig) -> None:
     def generate():
         for source in args.episodes:
             for e in read_episodes(source):
-                if args.kind == "sft":
-                    if args.successes_only and not e.success:
-                        continue
-                    if not cfg.sft.include_subtasks and e.meta.get("kind", "full") != "full":
-                        continue
-                    yield from sft_samples(e, builder, turns_per_episode=args.turns_per_episode
-                                           if args.turns_per_episode is not None else cfg.sft.turns_per_episode, rng=rng)
-                else:
-                    yield from label_samples(e, builder)
+                if args.successes_only and not e.success:
+                    continue
+                if not cfg.sft.include_subtasks and e.meta.get("kind", "full") != "full":
+                    continue
+                yield from sft_samples(e, builder, turns_per_episode=args.turns_per_episode
+                                       if args.turns_per_episode is not None else cfg.sft.turns_per_episode, rng=rng)
 
     n = write_samples(generate(), args.output, seed=cfg.seed)
     print(f"wrote {n} samples to {args.output}")
@@ -79,8 +76,7 @@ def _job(args, cfg: StudyConfig, *, temperature: float, extra: dict | None = Non
     from .rollout import RolloutJob
 
     return RolloutJob(policy=args.policy, model=args.template_model or cfg.model.student, context=cfg.context,
-                      tools=cfg.context.tools, labeler=getattr(args, "labeler", None),
-                      beta=getattr(args, "beta", 0.0), temperature=temperature, top_p=cfg.eval.top_p,
+                      tools=cfg.context.tools, temperature=temperature, top_p=cfg.eval.top_p,
                       max_new_tokens=cfg.model.max_new_tokens, enable_thinking=cfg.model.enable_thinking,
                       max_turns=cfg.sim.max_turns, max_actions=cfg.sim.max_actions, resolution=cfg.sim.resolution,
                       prompt=getattr(args, "prompt", "student"), teacher_prefix=getattr(args, "prefix", None),
@@ -241,13 +237,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=["build"])
     s.add_argument("episodes", nargs="+")
     s.add_argument("--output", required=True)
-    s.add_argument("--kind", choices=["sft", "labels"], default="sft")
     s.add_argument("--turns-per-episode", type=int)
     s.add_argument("--successes-only", action="store_true")
     s.set_defaults(fn=cmd_samples)
 
     def policy_args(sp):
-        sp.add_argument("--policy", required=True, help="scripted | sglang:URL | mlx:PATH | hf:PATH")
+        sp.add_argument("--policy", required=True, help="sglang:URL | mlx:PATH | hf:PATH | oracle (mock only)")
         sp.add_argument("--template-model", help="checkpoint whose chat template renders prompts")
         sp.add_argument("--workers", type=int)
         sp.add_argument("--limit", type=int)
@@ -260,11 +255,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--benchmark", default="libero_spatial")
     s.add_argument("--output", required=True)
     s.add_argument("--per-task", type=int, default=50)
-    s.add_argument("--first-init", type=int, default=0, help="first init-state index (pilot train/test split)")
+    s.add_argument("--first-init", type=int, default=0, help="first init-state index (>= 1000000 = fresh training layouts)")
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--temperature", type=float)
-    s.add_argument("--labeler", help="DAgger labeler policy spec (e.g. scripted)")
-    s.add_argument("--beta", type=float, default=0.0)
     s.add_argument("--stage", default="rollout")
     s.set_defaults(fn=cmd_rollout)
 

@@ -93,17 +93,6 @@ class DistillConfig:
 
 
 @dataclass
-class PilotConfig:
-    """Step 0 pilot: scripted expert with privileged state, VLM SFT, then DAgger."""
-
-    demos: int = 1000
-    dagger_rounds: int = 3
-    episodes_per_round: int = 300
-    beta: tuple[float, ...] = (0.5, 0.25, 0.0)  # expert-mixing probability per round
-    output: str = "data/pilot"
-
-
-@dataclass
 class EvalConfig:
     suites: tuple[str, ...] = ("libero_spatial", "libero_pro_spatial", "libero_plus_spatial")
     episodes_per_task: int = 50  # LIBERO protocol: init states 0..49
@@ -140,7 +129,6 @@ class StudyConfig:
     sim: SimConfig = field(default_factory=SimConfig)
     sft: SFTConfig = field(default_factory=SFTConfig)
     distill: DistillConfig = field(default_factory=DistillConfig)
-    pilot: PilotConfig = field(default_factory=PilotConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     mac: MacConfig = field(default_factory=MacConfig)
     prices: PricesConfig = field(default_factory=PricesConfig)

@@ -1,15 +1,14 @@
 """The agent loop: one episode, and many episodes in parallel simulator processes.
 
-Every stage that plays episodes uses this: pilot demos and DAgger, Semi-OPD student rollouts,
+Every stage that plays episodes uses this: teacher checks, Semi-OPD student rollouts,
 evaluation, and the closed-loop runs on the Mac. An episode is written as an `Episode` whose
 messages are the body after the task (see rua_vlm.context) and whose meta records the outcome,
-per-turn timings and, under DAgger, the expert's label for every student turn.
+and per-turn timings.
 """
 
 from __future__ import annotations
 
 import logging
-import random
 import time
 import traceback
 import zlib
@@ -40,19 +39,14 @@ class PromptBuilder(Protocol):
 @dataclass
 class LoopConfig:
     max_turns: int = 120
-    beta: float = 0.0  # DAgger: probability the labeler's action is executed instead of the policy's
-    seed: int = 0
 
 
 def run_episode(session: RobotSession, policy: Policy, builder: PromptBuilder, tools: list[dict], *,
-                episode_id: str, loop: LoopConfig | None = None, labeler: Policy | None = None,
-                extra_meta: dict | None = None) -> Episode:
+                episode_id: str, loop: LoopConfig | None = None, extra_meta: dict | None = None) -> Episode:
     loop = loop or LoopConfig()
-    rng = random.Random(loop.seed)
     body: list[Message] = []
     images: list[bytes] = []
     turns: list[dict[str, Any]] = []
-    labels: list[Message | None] = []
     end_reason, empty_streak = "turn_limit", 0
     start = time.perf_counter()
     sim_s = 0.0
@@ -60,17 +54,14 @@ def run_episode(session: RobotSession, policy: Policy, builder: PromptBuilder, t
     for _ in range(loop.max_turns):
         prompt = builder.build(session.instruction, body)
         out = policy.act(prompt, images, tools, session=session)
-        label = labeler.act(prompt, images, tools, session=session) if labeler is not None else None
-        executed = label if (label is not None and rng.random() < loop.beta) else out
-        message = dict(executed.message)
+        message = dict(out.message)
         body.append(message)
-        turns.append({"policy": labeler.name if executed is label else policy.name, **out.stats()})
-        labels.append(label.message if label is not None else None)
+        turns.append(out.stats())
 
         calls = message.get("tool_calls", [])[:MAX_CALLS_PER_TURN]
         if not calls:
             empty_streak += 1
-            if empty_streak >= MAX_CONSECUTIVE_EMPTY or not executed.errors:
+            if empty_streak >= MAX_CONSECUTIVE_EMPTY or not out.errors:
                 end_reason = "no_action"
                 break
             continue
@@ -109,10 +100,6 @@ def run_episode(session: RobotSession, policy: Policy, builder: PromptBuilder, t
         "sim_s": sim_s,
         "turns": turns,
     }
-    if labeler is not None:
-        meta["labeler"] = labeler.name
-        meta["beta"] = loop.beta
-        meta["labels"] = labels
     return Episode(id=episode_id, messages=body, images=images, meta=meta)
 
 
@@ -127,8 +114,6 @@ class RolloutJob:
     model: str  # checkpoint whose chat template renders prompts
     context: ContextConfig
     tools: str = "compact"
-    labeler: str | None = None
-    beta: float = 0.0
     temperature: float = 1.0
     top_p: float = 0.95
     max_new_tokens: int = 512
@@ -153,7 +138,6 @@ def _worker_init(job: RolloutJob) -> None:
     _WORKER["job"] = job
     _WORKER["policy"] = make_policy(job.policy, model=job.model, sampling=sampling,
                                     enable_thinking=job.enable_thinking, template_kwargs=job.template_kwargs)
-    _WORKER["labeler"] = (make_policy(job.labeler, model=job.model, sampling=sampling) if job.labeler else None)
     if job.prompt == "teacher":
         from .train.teacher import TeacherContext
 
@@ -175,8 +159,8 @@ def _worker_run(spec: EpisodeSpec) -> Episode | dict:
     try:
         with _closing(make_session(spec, resolution=job.resolution, max_actions=job.max_actions)) as session:
             return run_episode(session, policy, _WORKER["builder"], _WORKER["tools"], episode_id=spec.id,
-                               loop=LoopConfig(max_turns=job.max_turns, beta=job.beta, seed=spec.seed),
-                               labeler=_WORKER["labeler"], extra_meta={**job.extra_meta, "spec": spec.to_dict()})
+                               loop=LoopConfig(max_turns=job.max_turns),
+                               extra_meta={**job.extra_meta, "spec": spec.to_dict()})
     except Exception:  # noqa: BLE001 - one bad episode must not kill a long run
         return {"id": spec.id, "error": traceback.format_exc()}
 

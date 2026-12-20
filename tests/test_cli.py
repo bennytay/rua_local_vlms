@@ -1,14 +1,14 @@
 import json
 
 from rua_vlm.cli import main
-from rua_vlm.costs import Throughput, project
 from rua_vlm.config import load_config
+from rua_vlm.costs import Throughput, project
 from rua_vlm.sim.suites import eval_episodes, stratified_sample
 
 
-def test_cli_pilot_style_flow_on_mock(tmp_path, capsys):
+def test_cli_rollout_and_samples_on_mock(tmp_path, capsys):
     eps = tmp_path / "eps"
-    main(["--config", "configs/smoke.yaml", "rollout", "--policy", "scripted:0.003", "--benchmark", "mock",
+    main(["--config", "configs/smoke.yaml", "rollout", "--policy", "oracle:0.003", "--benchmark", "mock",
           "--output", str(eps), "--per-task", "3", "--workers", "1"])
     counts = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert counts["done"] == 6 and counts["success"] >= 5

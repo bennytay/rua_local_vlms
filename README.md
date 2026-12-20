@@ -34,18 +34,18 @@ rua_vlm/
   parsing.py       model output -> reasoning + tool call (Qwen XML, JSON fallback)
   tools.py         tool schemas and validation
   episodes.py      Episode type + resumable Parquet shards
-  rollout.py       run_episode / run_many (process pool, resumable, DAgger mixing)
-  sim/             RobotSession protocol; Neso LIBERO session, mock world, suites, privileged state
-  policies/        model policy (SGLang / MLX / HF backends), scripted expert
-  data/            Neso-18K converter, sample builder (SFT, DAgger labels, rollouts)
+  rollout.py       run_episode / run_many (process pool, resumable)
+  sim/             RobotSession protocol; Neso LIBERO session, mock world for tests, suites
+  policies/        model policy (SGLang / MLX / HF backends), mock-world oracle for tests
+  data/            Neso-18K converter, sample builder (SFT, rollouts)
   train/           model loading/LoRA, collate, losses, trainer, SFT, distill, teacher scoring
   eval/            stats (bootstrap CI) and report tables
   deploy/mlx.py    MLX export and laptop benchmark (TTFT, decode tok/s, peak memory)
   costs.py         cost projection; cost_measure.py turns measured runs into a projection
   checks.py        step 0 consistency checks (vocab, template stability, tool format)
   cli.py           `rua` command
-configs/           study.yaml (full), smoke.yaml (tiny), pilot.yaml (optional local pilot)
-infra/             setup scripts, optional local pilot, RunPod step scripts with a spend guard
+configs/           study.yaml (full), smoke.yaml (tiny)
+infra/             setup scripts, RunPod step scripts with a spend guard
 tests/             unit + integration tests on a tiny tokenizer and a mock sim (no GPU needed)
 ```
 
@@ -71,12 +71,6 @@ Every GPU step needs an explicit go-ahead on price first. Prices are estimates u
 
 Total ≈ **$125** (`rua cost project --config configs/study.yaml`). After step 0,
 `rua cost measure runs/cost_test` replaces the estimates with measured throughput.
-
-### Optional local pilot (free, RTX 5070 laptop)
-
-`bash infra/pilot.sh`: scripted expert demos with camera frames → VLM SFT on Qwen3.5-0.8B (LoRA) →
-3 DAgger rounds with privileged script labels → eval on Spatial and PRO. It checks the pipeline end to
-end before renting anything. Skip it if you go straight to step 0.
 
 ## Development
 
