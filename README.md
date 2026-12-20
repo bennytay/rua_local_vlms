@@ -44,8 +44,8 @@ rua_vlm/
   costs.py         cost projection; cost_measure.py turns measured runs into a projection
   checks.py        step 0 consistency checks (vocab, template stability, tool format)
   cli.py           `rua` command
-configs/           study.yaml (full), smoke.yaml (tiny)
-infra/             setup scripts; steps/ (one script per cloud step); modal_app.py (runs them on Modal)
+configs/           study.yaml (full, RunPod prices), lean.yaml, modal.yaml (Modal prices), smoke.yaml
+infra/             setup scripts; steps/ (one script per cloud step); modal_app.py and runpod/ (runners)
 tests/             unit + integration tests on a tiny tokenizer and a mock sim (no GPU needed)
 ```
 
@@ -55,33 +55,46 @@ license is not stated.
 
 ## Steps
 
-Cloud steps run on [Modal](https://modal.com) through `infra/modal_app.py`. Each command first
-prints its machine, hourly price and a hard cap in hours and dollars, and starts nothing without
-`--confirm`. A step is stopped at its cap (results so far are kept), and every step resumes if
-re-run. The scripts in `infra/steps/` also run on any Linux GPU machine.
+Each cloud step is one provider-neutral script in `infra/steps/`, and every one resumes when re-run.
+Two runners wrap them with spend guards:
 
-```
-pip install -e ".[cloud]" && modal setup      # once, on the laptop
-```
+* **Modal** (`infra/modal_app.py`, prices in `configs/modal.yaml`): used for step 0 on Modal's free
+  $30/month credit. Each command prints machine, $/h and a hard hour/dollar cap and starts nothing
+  without `--confirm`.
+* **RunPod** (`infra/runpod/run.sh`, prices in `configs/study.yaml`): the main study (cheaper). You
+  start the pod; the script installs, syncs inputs, runs the step, saves outputs, and stops the pod
+  at `MAX_MINUTES`.
 
-| Step | Command (`modal run infra/modal_app.py::...`) | Machine | Est. cost |
-|---|---|---|---|
-| 0. Cost test (~4 h) | `cost_test --confirm` | A100 | ~$14 |
-| 1. Convert Neso-18K + SFT | `sft --confirm` | A100 | ~$56 |
-| 2. Eval SFT | `evaluate --ckpt checkpoints/sft/final --label sft --confirm` | L4 + 16 cores | ~$26 |
-| 3–4. Semi-OPD, per seed (3 rounds; overlap check in seed 0 round 1) | `semi_opd --seed 0 --confirm` (then 1, 2) | both | ~$53 each |
-| 5. Eval Semi-OPD, per seed | `evaluate --ckpt checkpoints/semi_opd/s0/r3/final --label semi_opd_s0 --confirm` | L4 + 16 cores | ~$26 each |
-| 6. Report | `modal volume get rua-runs runs ./runs && rua report` | laptop | free |
-| 7. Mac export + timing | `bash infra/setup_mac.sh; rua mac export ...; rua mac bench ...` | M2 Air | free |
+| Step | Modal (`modal run infra/modal_app.py::…`) | RunPod (`STEP=… bash infra/runpod/run.sh`) | Machine | Est. RunPod cost |
+|---|---|---|---|---|
+| 0. Cost test (~4 h) | `cost_test --confirm` (~$14) | `cost_test` | A100 | ~$6 |
+| 0b. H100 probe (optional) | `probe_h100 --confirm` (cap ~$5) | `throughput_probe GPU_NAME=h100` | H100 | – |
+| 1a. Download + convert Neso-18K | `prepare_data --confirm` | `prepare_data` | CPU | <$1 |
+| 1b. SFT | `sft --confirm` | `sft` | A100 | ~$23 |
+| 2. Eval SFT | `evaluate --evals sft=checkpoints/sft/final --confirm` | `eval EVALS="sft=checkpoints/sft/final"` | sim | ~$8 |
+| 3–4. Semi-OPD, 3 seeds in lockstep, per round | `semi_opd --seeds 0,1,2 --confirm` | `rollout SEEDS="0 1 2" ROUND=r`, then `score_and_distill` (same vars) | sim, A100 | ~$60 total |
+| 5. Eval Semi-OPD (all seeds, one machine) | `evaluate --evals "semi_opd_s0=… semi_opd_s1=… semi_opd_s2=…"` | `eval EVALS="…"` | sim | ~$25 |
+| 6. Report | `modal volume get rua-runs runs ./runs` | (in the HF repo) | laptop | free |
+| 7. Mac export + timing | `bash infra/setup_mac.sh; rua mac export …; rua mac bench …` | | M2 Air | free |
 
-Total ≈ **$333** at Modal list prices (`rua --config configs/study.yaml cost project`). Modal's
-Starter plan includes $30 of free compute a month. After step 0, `rua cost measure` replaces the
-estimates with measured throughput, and the projection is redone before anything else runs.
+Totals, estimates until step 0 measures throughput (`rua --config <file> cost project`):
+**RunPod ~$122** (`configs/study.yaml`), **~$100 lean** (`configs/lean.yaml`: each model evaluated
+once on the 500 standard starts per benchmark instead of three times), **Modal ~$334**. After step 0,
+`runs/cost_test/projection.md` has all three with measured throughput.
 
-Machines (must match `PricesConfig`): **gpu** = A100 80GB + 8 cores + 48 GiB ($3.45/h);
-**sim** = L4 + 16 cores + 32 GiB ($1.75/h). Data, checkpoints and runs live on the Modal Volume
-`rua-runs`; model weights are cached on `rua-hf`. Training writes a resumable checkpoint every
-30 minutes, so a preempted or time-capped run continues where it stopped.
+Where the money goes and what keeps it down:
+
+* Teacher scoring is prefill-only, with 16 episodes in flight so SGLang batches them, and each
+  episode's turns in order so its prefix cache is reused. Only 8 turns per rollout are scored.
+* SFT and distillation batches are length-bucketed, so little compute goes to padding; logits are
+  computed for target tokens only. Step 0 also times SFT without gradient checkpointing.
+* All seeds move through each Semi-OPD round together: per round one sim machine and one A100,
+  and Neso-27B is loaded once for all seeds. Each model evaluation runs on one machine.
+* Neso-18K is downloaded and converted on a CPU machine, not the A100.
+* Final checkpoints are bf16 (half the bytes to move); fp32 optimizer state exists only while
+  training, for resuming.
+* `STORAGE=volume` on RunPod keeps environments and the 54 GB teacher on a network volume, so pods
+  after the first skip ~20 minutes of setup each.
 
 ## Development
 

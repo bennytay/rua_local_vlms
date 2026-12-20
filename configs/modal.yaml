@@ -1,0 +1,14 @@
+# Same study, priced for Modal (infra/modal_app.py), for the step 0 cost test on Modal credit.
+# Modal bills GPU + CPU cores + memory per second; list prices from modal.com/pricing, 2026-12-20.
+# The machines must match MACHINES in infra/modal_app.py.
+inherit: study.yaml
+prices:
+  provider: modal
+  gpu_machine: A100 80GB + 8 cores + 48 GiB
+  gpu_per_hour: 3.45        # 2.689 + 8 x 0.0472 + 48 x 0.0080
+  sim_machine: L4 + 16 cores + 32 GiB
+  sim_per_hour: 1.75        # 0.742 + 16 x 0.0472 + 32 x 0.0080
+  sim_cores: 16
+  cpu_machine: 4 cores + 16 GiB
+  cpu_per_hour: 0.32        # 4 x 0.0472 + 16 x 0.0080
+  setup_hours: 0.1          # image is cached; weights come from a Volume after the first run

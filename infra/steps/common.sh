@@ -7,9 +7,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 ROOT=$PWD
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1   # one BLAS thread per sim process
 export PYTHONPATH="$ROOT:$ROOT/third_party/neso:${PYTHONPATH:-}" MUJOCO_GL=${MUJOCO_GL:-egl}
-RUA="$ROOT/.venv/bin/python -m rua_vlm.cli"                     # training, scoring, reports
-SIM="$ROOT/.venv-libero/bin/python -m rua_vlm.cli"              # rollouts / eval (LIBERO, LIBERO-PRO)
-SIM_PLUS="$ROOT/.venv-libero-plus/bin/python -m rua_vlm.cli"    # eval on LIBERO-plus
+CONFIG=${CONFIG:-configs/study.yaml}   # e.g. CONFIG=configs/lean.yaml for the cheaper evaluation
+RUA="$ROOT/.venv/bin/python -m rua_vlm.cli --config $CONFIG"                   # training, scoring, reports
+SIM="$ROOT/.venv-libero/bin/python -m rua_vlm.cli --config $CONFIG"            # rollouts / eval (LIBERO, LIBERO-PRO)
+SIM_PLUS="$ROOT/.venv-libero-plus/bin/python -m rua_vlm.cli --config $CONFIG"  # eval on LIBERO-plus
 mkdir -p logs data checkpoints runs
 
 serve() {  # serve <model> <port> <mem fraction> [extra sglang args]; waits until healthy

@@ -49,6 +49,7 @@ distill:                    # step 4: Semi-OPD (per seed)
   temperature: 1.0
   teacher_backend: sglang
   teacher_url: http://127.0.0.1:30000
+  scoring_concurrency: 16   # episodes in flight; SGLang batches their prefills
   output: checkpoints/semi_opd
 
 eval:
@@ -66,13 +67,13 @@ mac:
   subset_episodes: 300
   output: runs/mac
 
-prices:                     # Modal $/h, modal.com/pricing, checked 2026-12-20; refresh before running
-  a100_80gb: 2.689
-  l4: 0.742
-  h100: 4.291
-  cpu_core: 0.0472
-  memory_gib: 0.0080
-  gpu_machine_cores: 8
-  gpu_machine_gib: 48
-  sim_machine_cores: 16
-  sim_machine_gib: 32
+prices:                     # RunPod community, checked 2026-12-20 (RunPod API); refresh before renting
+  provider: runpod
+  gpu_machine: A100 SXM 80GB      # $1.39 (32 vCPU); A100 PCIe $1.19 when available
+  gpu_per_hour: 1.39
+  sim_machine: RTX 4090/3090/A5000 pod, 16+ vCPU   # $0.16-0.34; pick by vCPU count, the sim is CPU-bound
+  sim_per_hour: 0.34
+  sim_cores: 10                   # 16 vCPU = 8 physical cores + hyperthreads; the cost test measured 8 physical
+  cpu_machine: CPU pod, 8 vCPU
+  cpu_per_hour: 0.12
+  setup_hours: 0.35               # pip installs + weight downloads at each pod start

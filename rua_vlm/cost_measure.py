@@ -19,9 +19,11 @@ def _log_rate(path: str) -> float | None:
     return (rows[-1]["samples_seen"] - rows[0]["samples_seen"]) * 3600 / (rows[-1]["time"] - rows[0]["time"])
 
 
-def measure(*, rollouts: str | None, rollout_wall_s: float | None, scoring: str | None, sft_log: str | None,
-            distill_log: str | None) -> Throughput:
-    tp = Throughput()
+def measure(*, rollouts: str | None, rollout_wall_s: float | None, scoring: str | None,
+            sft_log: str | list[str] | None, distill_log: str | None, workers: int = 8) -> Throughput:
+    """`sft_log` may list several runs (e.g. with and without gradient checkpointing): the fastest
+    one that finished is used, and the study should then use that setting."""
+    tp = Throughput(measured_workers=workers)
     if rollouts:
         metas = list(read_metas(rollouts))
         tp.turns_per_episode = statistics.fmean(m.get("num_turns", 0) for m in metas)
@@ -32,8 +34,10 @@ def measure(*, rollouts: str | None, rollout_wall_s: float | None, scoring: str 
         stats = json.loads(Path(scoring).read_text())
         if stats.get("wall_s"):
             tp.teacher_scored_turns_per_hour = stats["turns"] * 3600 / stats["wall_s"]
-    if sft_log and (rate := _log_rate(sft_log)):
-        tp.sft_samples_per_hour = rate
+    logs = [sft_log] if isinstance(sft_log, str) else (sft_log or [])
+    rates = [r for path in logs if Path(path).exists() and (r := _log_rate(path))]
+    if rates:
+        tp.sft_samples_per_hour = max(rates)
     if distill_log and (rate := _log_rate(distill_log)):
         tp.distill_samples_per_hour = rate
     return tp

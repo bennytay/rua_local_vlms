@@ -25,6 +25,9 @@ $SIM -o model.max_new_tokens=8192 rollout --policy sglang:http://127.0.0.1:30000
   --benchmark libero_spatial --per-task 2 --output $OUT/teacher_rollouts --workers 8 --stage teacher_check
 
 # 4. Student rollout throughput: 40 episodes with the untrained 2B (speed only, success ~0).
+#    MuJoCo rendering backend matters a lot (EGL on the GPU vs OSMesa on the CPU): record which one ran.
+.venv-libero/bin/python -c "import os, mujoco; print('MUJOCO_GL', os.environ.get('MUJOCO_GL'), 'mujoco', mujoco.__version__)" \
+  | tee $OUT/render_backend.txt
 T0=$(date +%s)
 $SIM rollout --policy sglang:http://127.0.0.1:30001 --benchmark libero_spatial --per-task 4 \
   --first-init 1000000 --output $OUT/student_rollouts --workers 8 --stage cost_test
@@ -35,15 +38,20 @@ $RUA teacher score --episodes $OUT/student_rollouts --output $OUT/scored \
   --prefix data/neso18k_test/teacher_prefix.json --url http://127.0.0.1:30000
 unserve 30000; unserve 30001
 
-# 6. SFT and distillation throughput: 30 optimizer steps each.
+# 6. SFT and distillation throughput: 30 optimizer steps each. SFT also without gradient
+#    checkpointing (~25% faster if it fits in 80 GB; an out-of-memory failure is expected and fine).
 $RUA samples build data/neso18k_test --output data/neso18k_test_samples
 $RUA train sft --samples data/neso18k_test_samples --output $OUT/sft --max-steps 30
+$RUA -o sft.gradient_checkpointing=false train sft --samples data/neso18k_test_samples --output $OUT/sft_nockpt \
+  --max-steps 30 || echo "no-checkpointing run failed (likely out of memory): keep gradient checkpointing"
 $RUA train distill --samples $OUT/scored --init Qwen/Qwen3.5-2B --output $OUT/distill --max-steps 30
 
 # 7. Project the study's cost from what was measured.
 $RUA cost measure --rollouts $OUT/student_rollouts --rollout-wall-s $ROLL_S \
-  --scoring $OUT/scored/scoring_stats.json --sft-log $OUT/sft/train_log.jsonl \
+  --scoring $OUT/scored/scoring_stats.json --sft-log $OUT/sft/train_log.jsonl $OUT/sft_nockpt/train_log.jsonl \
   --distill-log $OUT/distill/train_log.jsonl --output $OUT/measurements.json
-$RUA cost project --measurements $OUT/measurements.json | tee $OUT/projection.md
+for C in study lean modal; do   # RunPod (full and lean) and Modal prices
+  echo "## $C" && $RUA --config configs/$C.yaml cost project --measurements $OUT/measurements.json
+done | tee $OUT/projection.md
 $RUA report --root $OUT > $OUT/teacher_check.md || true
-rm -rf $OUT/sft/final $OUT/distill/final data/neso18k_raw   # throughput runs only
+rm -rf $OUT/sft/final $OUT/sft_nockpt/final $OUT/distill/final data/neso18k_raw   # throughput runs only

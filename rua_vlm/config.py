@@ -64,7 +64,7 @@ class SFTConfig:
     lora_rank: int = 0  # 0 = full fine-tune; >0 = LoRA (bf16 weights), for 8 GB laptop GPUs
     lora_alpha: int = 128
     eval_every: int = 500
-    save_every: int = 1000
+    save_every: int = 0  # extra step-N checkpoints (0 = none; last/ handles resuming)
     seed: int = 0
 
 
@@ -81,6 +81,7 @@ class DistillConfig:
     clip: float = 10.0  # per-token loss clip, as in 2612.03077
     renormalize_teacher: bool = True
     success_fraction: float = 1.0  # fraction of successful rollouts scored (Apple's finding: try 0.3)
+    expected_success: float = 0.5  # student success rate assumed by the cost projection
     lr: float = 1e-6
     batch_size: int = 8
     grad_accum: int = 4
@@ -88,8 +89,13 @@ class DistillConfig:
     temperature: float = 1.0  # student sampling temperature for rollouts
     teacher_backend: str = "sglang"  # "sglang" (prefill-only server) or "hf"
     teacher_url: str = "http://127.0.0.1:30000"
+    scoring_concurrency: int = 16  # episodes scored in parallel against SGLang (lets it batch prefills)
     output: str = "checkpoints/semi_opd"
     seed: int = 0
+
+    def success_fraction_cost(self) -> float:
+        """Share of rollouts that get scored: all failures plus `success_fraction` of successes."""
+        return (1 - self.expected_success) + self.expected_success * self.success_fraction
 
 
 @dataclass
@@ -113,31 +119,23 @@ class MacConfig:
 
 @dataclass
 class PricesConfig:
-    """Modal list prices in $/hour (modal.com/pricing, checked 2026-12-20). Refresh before running.
+    """What one hour of each machine costs, for the cost projection. Refresh before renting.
 
-    Modal bills GPU, CPU cores and memory separately, per second, so each machine's rate is the sum.
-    The two machines here must match infra/modal_app.py.
+    Three machines: "gpu" (A100 80GB: teacher scoring, SFT, distillation, the cost test), "sim"
+    (a small GPU for the 2B student plus CPU cores for LIBERO workers: rollouts and evaluation) and
+    "cpu" (Neso-18K download and conversion). `setup_hours` is paid at every machine start
+    (environment install, weight download); the plan keeps starts few.
     """
 
-    a100_80gb: float = 2.689
-    l4: float = 0.742
-    h100: float = 4.291
-    cpu_core: float = 0.0472  # per physical core (2 vCPU)
-    memory_gib: float = 0.0080
-    # "gpu" machine: teacher scoring, SFT, distillation (and the cost test).
-    gpu_machine_cores: float = 8
-    gpu_machine_gib: float = 48
-    # "sim" machine: student serving + LIBERO workers for rollouts and evaluation.
-    sim_machine_cores: float = 16
-    sim_machine_gib: float = 32
-
-    @property
-    def gpu_machine(self) -> float:
-        return self.a100_80gb + self.gpu_machine_cores * self.cpu_core + self.gpu_machine_gib * self.memory_gib
-
-    @property
-    def sim_machine(self) -> float:
-        return self.l4 + self.sim_machine_cores * self.cpu_core + self.sim_machine_gib * self.memory_gib
+    provider: str = "runpod"
+    gpu_machine: str = "A100 SXM 80GB"
+    gpu_per_hour: float = 1.39
+    sim_machine: str = "RTX 4090/3090/A5000 pod, 16+ vCPU"
+    sim_per_hour: float = 0.34
+    sim_cores: int = 10  # physical-core equivalents for LIBERO workers (throughput scales with these)
+    cpu_machine: str = "CPU pod, 8 vCPU"
+    cpu_per_hour: float = 0.12
+    setup_hours: float = 0.35
 
 
 @dataclass

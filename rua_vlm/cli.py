@@ -167,7 +167,8 @@ def cmd_teacher(args, cfg: StudyConfig) -> None:
                            student_builder=ContextBuilder(cfg.context),
                            success_fraction=args.success_fraction if args.success_fraction is not None
                            else cfg.distill.success_fraction, seed=cfg.seed, limit=args.limit,
-                           turns_per_episode=cfg.distill.turns_per_episode)
+                           turns_per_episode=cfg.distill.turns_per_episode,
+                           concurrency=cfg.distill.scoring_concurrency if cfg.distill.teacher_backend == "sglang" else 1)
     Path(args.output).mkdir(parents=True, exist_ok=True)
     (Path(args.output) / "scoring_stats.json").write_text(json.dumps(stats, indent=2))
     print(json.dumps(stats))
@@ -208,7 +209,7 @@ def cmd_cost(args, cfg: StudyConfig) -> None:
         from .cost_measure import measure
 
         tp = measure(rollouts=args.rollouts, rollout_wall_s=args.rollout_wall_s, scoring=args.scoring,
-                     sft_log=args.sft_log, distill_log=args.distill_log)
+                     sft_log=args.sft_log, distill_log=args.distill_log, workers=args.workers)
         costs.save_measurements(tp, args.output)
         print(json.dumps(tp.__dict__, indent=2))
     else:
@@ -321,7 +322,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--rollouts")
     s.add_argument("--rollout-wall-s", type=float)
     s.add_argument("--scoring")
-    s.add_argument("--sft-log")
+    s.add_argument("--sft-log", nargs="+")
+    s.add_argument("--workers", type=int, default=8, help="simulator workers used for --rollouts")
     s.add_argument("--distill-log")
     s.add_argument("--output", default="runs/cost_test/measurements.json")
     s.set_defaults(fn=cmd_cost)

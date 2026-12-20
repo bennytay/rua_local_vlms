@@ -123,8 +123,12 @@ class Trainer:
 
         path.mkdir(parents=True, exist_ok=True)
         model = self.model
-        if hasattr(model, "merge_and_unload") and path.name == "final":
-            model = mergeable(model)
+        if path.name == "final":
+            if hasattr(model, "merge_and_unload"):
+                model = mergeable(model)
+            # Serving, MLX conversion and the next round all load bf16: half the bytes to store and move.
+            # (Resumable fp32 state lives in last/, which is deleted once training finishes.)
+            model = model.to(torch.bfloat16)
         model.save_pretrained(path, safe_serialization=True)
         self.processor.save_pretrained(path)
         (path / "trainer_state.json").write_text(json.dumps({"step": self.step}))

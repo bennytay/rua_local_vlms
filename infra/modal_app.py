@@ -4,6 +4,10 @@ Each step is a script in infra/steps/ run inside one image on one of two machine
 
     gpu   A100 80GB + 8 cores + 48 GiB   cost test, SFT, teacher scoring + Semi-OPD training
     sim   L4 + 16 cores + 32 GiB         student rollouts and evaluation (LIBERO workers)
+    cpu   4 cores + 16 GiB               Neso-18K download and conversion
+
+The plan is to run only step 0 here, on Modal's free monthly credit, and the study on RunPod
+(cheaper; infra/runpod/). Every step works on both.
 
 Spend guards: every command prints its machine, $/hour and a hard cap in hours and dollars, and
 refuses to start without --confirm. The step is killed at the cap (results so far are kept on the
@@ -13,10 +17,12 @@ settings as a third.
     pip install modal && modal setup                    # once, on your laptop
     modal run infra/modal_app.py::cost_test             # prints the plan and cap, runs nothing
     modal run infra/modal_app.py::cost_test --confirm   # step 0
+    modal run infra/modal_app.py::probe_h100 --confirm  # optional: is an H100 cheaper per unit of work?
+    # The rest of the study, if it ever runs here:
+    modal run infra/modal_app.py::prepare_data --confirm
     modal run infra/modal_app.py::sft --confirm
-    modal run infra/modal_app.py::evaluate --ckpt checkpoints/sft/final --label sft --confirm
-    modal run infra/modal_app.py::semi_opd --seed 0 --confirm
-    modal run infra/modal_app.py::evaluate --ckpt checkpoints/semi_opd/s0/r3/final --label semi_opd_s0 --confirm
+    modal run infra/modal_app.py::evaluate --evals sft=checkpoints/sft/final --confirm
+    modal run infra/modal_app.py::semi_opd --seeds 0,1,2 --confirm
     modal volume get rua-runs runs ./runs                # results to the laptop
     modal volume get rua-runs checkpoints/semi_opd/s0/r3/final ./checkpoints/semi_opd_s0
 
@@ -66,11 +72,15 @@ image = (
     .add_local_dir(REPO / "infra/steps", f"{ROOT}/infra/steps")
 )
 
-# Must match PricesConfig in rua_vlm/config.py (used for the cost projection).
+# Must match the prices in configs/modal.yaml (used for caps and the cost projection).
+MODAL_CONFIG = "configs/modal.yaml"
 MACHINES = {
     "gpu": dict(gpu="A100-80GB", cpu=8.0, memory=48 * 1024),
     "sim": dict(gpu="L4", cpu=16.0, memory=32 * 1024),
+    "cpu": dict(cpu=4.0, memory=16 * 1024),
+    "h100": dict(gpu="H100", cpu=8.0, memory=48 * 1024),
 }
+H100_PER_HOUR = 4.291 + 8 * 0.0472 + 48 * 0.0080  # only for the optional throughput probe
 
 
 def _link_volume() -> None:
@@ -123,6 +133,16 @@ def sim_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
     return _run_step(script, env, cap_hours)
 
 
+@app.function(image=image, volumes=VOLUMES, timeout=int(24 * HOUR), **MACHINES["cpu"])
+def cpu_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
+    return _run_step(script, env, cap_hours)
+
+
+@app.function(image=image, volumes=VOLUMES, timeout=int(4 * HOUR), **MACHINES["h100"])
+def h100_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
+    return _run_step(script, env, cap_hours)
+
+
 @app.function(image=image, volumes=VOLUMES, timeout=300, cpu=0.25)
 def exists(path: str) -> bool:
     runs.reload()
@@ -131,33 +151,35 @@ def exists(path: str) -> bool:
 
 # --- local side: plans, caps and confirmation ----------------------------------------------------
 
-def _rates() -> dict[str, float]:
+def _rates(config: str) -> dict[str, float]:
     sys.path.insert(0, str(REPO))
     from rua_vlm.config import load_config
 
-    p = load_config(REPO / "configs/study.yaml").prices
-    return {"gpu": p.gpu_machine, "sim": p.sim_machine}
+    p = load_config(REPO / config).prices
+    if p.provider != "modal":
+        raise SystemExit(f"{config} has {p.provider} prices; use configs/modal.yaml (or one inheriting it) here")
+    return {"gpu": p.gpu_per_hour, "sim": p.sim_per_hour, "cpu": p.cpu_per_hour, "h100": H100_PER_HOUR}
 
 
-def _plan(steps: list[tuple[str, str, float]], confirm: bool) -> bool:
+def _plan(steps: list[tuple[str, str, float]], confirm: bool, config: str = MODAL_CONFIG) -> bool:
     """steps: (description, machine, cap hours). Prints the plan; True if it may run."""
-    rates = _rates()
+    rates = _rates(config)
     total = 0.0
-    print("\nPlan (Modal list prices from configs/study.yaml; refresh them before running):")
+    print(f"\nPlan (Modal list prices from {config}; refresh them before running):")
     for desc, machine, hours in steps:
         cap = hours * rates[machine]
         total += cap
         spec = MACHINES[machine]
-        print(f"  {desc:<44} {spec['gpu']:>9} + {spec['cpu']:g} cores  ${rates[machine]:.2f}/h"
+        print(f"  {desc:<52} {spec.get('gpu') or 'CPU':>9} + {spec['cpu']:g} cores  ${rates[machine]:.2f}/h"
               f"  cap {hours:g} h = ${cap:.0f}")
-    print(f"  {'maximum spend':<44} ${total:.0f} (most steps stop well before their cap)\n")
+    print(f"  {'maximum spend':<52} ${total:.0f} (most steps stop well before their cap)\n")
     if not confirm:
         print("Nothing was started. Add --confirm to run this plan.")
     return confirm
 
 
 def _call(machine: str, script: str, env: dict[str, str], cap_hours: float) -> dict:
-    fn = gpu_step if machine == "gpu" else sim_step
+    fn = {"gpu": gpu_step, "sim": sim_step, "cpu": cpu_step, "h100": h100_step}[machine]
     left, result = cap_hours, {}
     while left > 0.05:  # a step longer than one Modal attempt continues (resuming) in the next
         attempt = min(left, MAX_ATTEMPT_HOURS)
@@ -169,49 +191,66 @@ def _call(machine: str, script: str, env: dict[str, str], cap_hours: float) -> d
     return result
 
 
+def _check(result: dict, what: str) -> None:
+    if result.get("status") != "ok":
+        raise SystemExit(f"{what} stopped: {result.get('status')}")
+
+
 @app.local_entrypoint()
 def cost_test(confirm: bool = False, cap_hours: float = 5.0):
+    """Step 0. Fits in Modal's $30 monthly credit (estimate ~$14, cap ~$17)."""
     if _plan([("0 cost test (measures throughput)", "gpu", cap_hours)], confirm):
-        _call("gpu", "cost_test.sh", {}, cap_hours)
+        _call("gpu", "cost_test.sh", {"CONFIG": MODAL_CONFIG}, cap_hours)
         print("Next: modal volume get rua-runs runs/cost_test ./runs/cost_test")
 
 
 @app.local_entrypoint()
-def sft(confirm: bool = False, cap_hours: float = 30.0):
-    if _plan([("1 SFT on Neso-18K (resumes if interrupted)", "gpu", cap_hours)], confirm):
-        _call("gpu", "sft.sh", {}, cap_hours)
+def probe_h100(confirm: bool = False, cap_hours: float = 1.0):
+    """Optional, after cost_test: is an H100 cheaper per unit of work than an A100?"""
+    if _plan([("H100 throughput probe (scoring + SFT)", "h100", cap_hours)], confirm):
+        _call("h100", "throughput_probe.sh", {"GPU_NAME": "h100", "CONFIG": MODAL_CONFIG}, cap_hours)
 
 
 @app.local_entrypoint()
-def evaluate(ckpt: str, label: str, confirm: bool = False, cap_hours: float = 20.0):
-    if _plan([(f"eval {label} on Spatial / PRO / Plus", "sim", cap_hours)], confirm):
-        _call("sim", "eval.sh", {"CKPT": ckpt, "LABEL": label}, cap_hours)
+def prepare_data(confirm: bool = False, cap_hours: float = 4.0, config: str = MODAL_CONFIG):
+    if _plan([("1a download + convert Neso-18K (CPU only)", "cpu", cap_hours)], confirm, config):
+        _check(_call("cpu", "prepare_data.sh", {"CONFIG": config}, cap_hours), "data preparation")
 
 
 @app.local_entrypoint()
-def semi_opd(seed: int = 0, rounds: int = 3, episodes: int = 1000, init: str = "checkpoints/sft/final",
-             confirm: bool = False, rollout_cap_hours: float = 5.0, distill_cap_hours: float = 6.0):
-    """One seed: `rounds` x (student rollouts on fresh layouts -> teacher scoring + distillation)."""
+def sft(confirm: bool = False, cap_hours: float = 30.0, config: str = MODAL_CONFIG):
+    if _plan([("1b SFT on Neso-18K (resumes if interrupted)", "gpu", cap_hours)], confirm, config):
+        _call("gpu", "sft.sh", {"CONFIG": config}, cap_hours)
+
+
+@app.local_entrypoint()
+def evaluate(evals: str, confirm: bool = False, cap_hours: float = 20.0, config: str = MODAL_CONFIG):
+    """evals: space-separated label=checkpoint pairs, run one after another on one machine."""
+    n = len(evals.split())
+    if _plan([(f"eval {n} model(s) on Spatial / PRO / Plus", "sim", cap_hours * n)], confirm, config):
+        _call("sim", "eval.sh", {"EVALS": evals, "CONFIG": config}, cap_hours * n)
+
+
+@app.local_entrypoint()
+def semi_opd(seeds: str = "0,1,2", rounds: int = 3, episodes: int = 1000, init: str = "checkpoints/sft/final",
+             confirm: bool = False, rollout_cap_hours: float = 5.0, distill_cap_hours: float = 6.0,
+             config: str = MODAL_CONFIG):
+    """All seeds in lockstep: per round, one sim machine runs every seed's rollouts, then one A100
+    loads the teacher once, scores every seed and trains every seed. Caps are per seed."""
+    seed_list = [s for s in seeds.replace(",", " ").split() if s]
+    k = len(seed_list)
     plan = []
     for r in range(1, rounds + 1):
-        plan += [(f"seed {seed} round {r}: rollouts ({episodes} episodes)", "sim", rollout_cap_hours),
-                 (f"seed {seed} round {r}: teacher scoring + training", "gpu", distill_cap_hours)]
-    if not _plan(plan, confirm):
+        plan += [(f"round {r}: rollouts, seeds {seeds} ({episodes} episodes each)", "sim", rollout_cap_hours * k),
+                 (f"round {r}: teacher scoring + training, seeds {seeds}", "gpu", distill_cap_hours * k)]
+    if not _plan(plan, confirm, config):
         return
-    ckpt = init
+    env = {"SEEDS": " ".join(seed_list), "INIT": init, "EPISODES": str(episodes), "CONFIG": config}
     for r in range(1, rounds + 1):
-        base = f"runs/semi_opd/s{seed}/r{r}"
-        out = f"checkpoints/semi_opd/s{seed}/r{r}"
-        if exists.remote(f"{out}/final/trainer_state.json"):
+        if all(exists.remote(f"checkpoints/semi_opd/s{s}/r{r}/final/trainer_state.json") for s in seed_list):
             print(f"round {r} already done")
-        else:
-            res = _call("sim", "rollout.sh", {"CKPT": ckpt, "OUT": f"{base}/rollouts", "SEED": str(seed),
-                                              "ROUND": str(r), "EPISODES": str(episodes)}, rollout_cap_hours)
-            if res["status"] != "ok":
-                raise SystemExit(f"rollouts stopped: {res['status']}")
-            res = _call("gpu", "score_and_distill.sh", {"INIT": ckpt, "ROLLOUTS": f"{base}/rollouts", "OUT": out,
-                                                        "SEED": str(seed)}, distill_cap_hours)
-            if res["status"] != "ok":
-                raise SystemExit(f"scoring/training stopped: {res['status']}")
-        ckpt = f"{out}/final"
-    print(f"done: {ckpt}")
+            continue
+        _check(_call("sim", "rollout.sh", {**env, "ROUND": str(r)}, rollout_cap_hours * k), f"round {r} rollouts")
+        _check(_call("gpu", "score_and_distill.sh", {**env, "ROUND": str(r)}, distill_cap_hours * k),
+               f"round {r} scoring/training")
+    print("done: " + ", ".join(f"checkpoints/semi_opd/s{s}/r{rounds}/final" for s in seed_list))
