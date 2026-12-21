@@ -117,6 +117,8 @@ class Scored:
     topk_ids: np.ndarray  # [T, k]
     topk_logps: np.ndarray  # [T, k]
     token_logps: np.ndarray  # [T] teacher log-prob of the student's own token
+    prompt_tokens: int = 0  # server-side: tokens in the request, and how many came from its prefix cache
+    cached_tokens: int = 0
 
     def as_dict(self) -> dict:
         return {"target_ids": self.target_ids, "topk_ids": self.topk_ids, "topk_logps": self.topk_logps,
@@ -173,6 +175,7 @@ class SGLangScorer:
             topk_ids=np.asarray([[int(e[1]) for e in row] for row in top], dtype=np.int64),
             topk_logps=np.asarray([[float(e[0]) for e in row] for row in top], dtype=np.float32),
             token_logps=np.asarray([float(t[0]) for t in token_lp[-n:]], dtype=np.float32),
+            prompt_tokens=int(meta.get("prompt_tokens") or 0), cached_tokens=int(meta.get("cached_tokens") or 0),
         )
 
 
@@ -219,13 +222,17 @@ def select_episodes(episodes: list[Episode], success_fraction: float, seed: int)
 
 def score_rollouts(episodes_dir: str, output: str, *, scorer, teacher_renderer: PromptRenderer,
                    teacher: TeacherContext, student_builder: ContextBuilder, success_fraction: float = 1.0,
-                   seed: int = 0, limit: int | None = None, turns_per_episode: int = 0,
+                   seed: int = 0, limit: int | None = None, skip: int = 0, turns_per_episode: int = 0,
                    concurrency: int = 1, dataset_targets=None) -> dict:
     """Score the chosen turns of the selected rollouts and write scored sample shards.
 
-    `concurrency` episodes are in flight at once (use ~16 against SGLang, 1 for HFScorer).
+    `concurrency` episodes are in flight at once (1 for HFScorer). Each episode's turns go in order so
+    each extends the previous one's cached prefix; but the server's prefix cache must hold every
+    in-flight episode's history (tens of thousands of tokens each, as the teacher sees full history),
+    so too many episodes in flight evict each other and every turn re-prefills its whole history.
+    `prompt_tokens` / `cached_tokens` in the stats show which regime a run was in.
     """
-    episodes = list(read_episodes(episodes_dir))[:limit]
+    episodes = list(read_episodes(episodes_dir))[skip:None if limit is None else skip + limit]
     chosen = select_episodes(episodes, success_fraction, seed)
     rng = random.Random(seed)
     # Turn choice is fixed up front, so results don't depend on thread timing.
@@ -239,7 +246,8 @@ def score_rollouts(episodes_dir: str, output: str, *, scorer, teacher_renderer: 
         if 0 < turns_per_episode < len(turns):
             turns = sorted(rng.sample(turns, turns_per_episode))
         plan.append((e, [by_turn[t] for t in turns]))
-    stats = {"episodes": len(chosen), "turns": 0, "failed": 0, "target_tokens": 0, "concurrency": concurrency}
+    stats = {"episodes": len(chosen), "turns": 0, "failed": 0, "target_tokens": 0, "concurrency": concurrency,
+             "prompt_tokens": 0, "cached_tokens": 0}
     lock = threading.Lock()
     start = time.perf_counter()
 
@@ -260,6 +268,8 @@ def score_rollouts(episodes_dir: str, output: str, *, scorer, teacher_renderer: 
             with lock:
                 stats["turns"] += 1
                 stats["target_tokens"] += len(s.target_ids)
+                stats["prompt_tokens"] += s.prompt_tokens
+                stats["cached_tokens"] += s.cached_tokens
             out.append(Sample(sample.episode_id, sample.turn, sample.prompt, sample.images,
                               target_text=sample.target_text, meta=sample.meta, teacher=s.as_dict()))
         return out
@@ -275,4 +285,6 @@ def score_rollouts(episodes_dir: str, output: str, *, scorer, teacher_renderer: 
 
     write_samples(scored_samples(), output, seed=seed, prefix="scored")
     stats["wall_s"] = time.perf_counter() - start
+    if stats["prompt_tokens"]:
+        stats["cache_hit_rate"] = stats["cached_tokens"] / stats["prompt_tokens"]
     return stats

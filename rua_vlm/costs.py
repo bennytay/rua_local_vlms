@@ -25,6 +25,7 @@ class Throughput:
     teacher_scored_turns_per_hour: float = 6000.0  # A100, prefill only, radix-cached prefixes
     sft_samples_per_hour: float = 9000.0  # A100, 2B full fine-tune, ~1.5K tokens per sample
     distill_samples_per_hour: float = 8000.0
+    scoring_concurrency: int | None = None  # the scoring concurrency that gave teacher_scored_turns_per_hour
     turns_per_episode: float = 40.0
     neso18k_episodes: int = 18249
 

@@ -173,9 +173,10 @@ def cmd_teacher(args, cfg: StudyConfig) -> None:
     stats = score_rollouts(args.episodes, args.output, scorer=scorer, teacher_renderer=renderer, teacher=teacher,
                            student_builder=ContextBuilder(cfg.context),
                            success_fraction=args.success_fraction if args.success_fraction is not None
-                           else cfg.distill.success_fraction, seed=cfg.seed, limit=args.limit,
+                           else cfg.distill.success_fraction, seed=cfg.seed, limit=args.limit, skip=args.skip,
                            turns_per_episode=cfg.distill.turns_per_episode,
-                           concurrency=cfg.distill.scoring_concurrency if cfg.distill.teacher_backend == "sglang" else 1,
+                           concurrency=(args.concurrency or cfg.distill.scoring_concurrency)
+                           if cfg.distill.teacher_backend == "sglang" else 1,
                            dataset_targets=_dataset_targets(cfg) if args.dataset else None)
     Path(args.output).mkdir(parents=True, exist_ok=True)
     print(json.dumps(stats))
@@ -233,11 +234,16 @@ def cmd_cost(args, cfg: StudyConfig) -> None:
     if args.action == "measure":
         from .cost_measure import measure
 
-        tp = measure(rollouts=args.rollouts, rollout_wall_s=args.rollout_wall_s, scoring=args.scoring,
-                     sft_log=args.sft_log, distill_log=args.distill_log, workers=args.workers,
-                     reference=args.reference)
+        tp, missing = measure(rollouts=args.rollouts, rollout_wall_s=args.rollout_wall_s, scoring=args.scoring,
+                              sft_log=args.sft_log, distill_log=args.distill_log, workers=args.workers,
+                              reference=args.reference)
         costs.save_measurements(tp, args.output)
         print(json.dumps(tp.__dict__, indent=2))
+        if missing:
+            msg = "not measured (the projection would use the plan's guesses): " + ", ".join(missing)
+            if args.strict:
+                raise SystemExit(msg)
+            log.warning(msg)
     else:
         tp = costs.Throughput.load(args.measurements)
         print(costs.render(costs.project(cfg, tp, seeds=args.seeds), tp))
@@ -321,6 +327,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dataset", action="store_true",
                    help="episodes are dataset episodes (Neso-18K): targets are rendered turns, not sampled text")
     s.add_argument("--limit", type=int)
+    s.add_argument("--skip", type=int, default=0, help="pass over this many episodes first")
+    s.add_argument("--concurrency", type=int, help="episodes in flight (default: distill.scoring_concurrency)")
     s.set_defaults(fn=cmd_teacher)
 
     s = sub.add_parser("overlap", help="teacher/student top-k overlap on scored samples")
@@ -351,7 +359,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--seeds", type=int, default=3)
     s.add_argument("--rollouts")
     s.add_argument("--rollout-wall-s", type=float)
-    s.add_argument("--scoring")
+    s.add_argument("--scoring", nargs="+", help="scoring_stats.json files; the fastest is used")
+    s.add_argument("--strict", action="store_true", help="fail if any rate could not be measured")
     s.add_argument("--sft-log", nargs="+")
     s.add_argument("--workers", type=int, default=8, help="simulator workers used for --rollouts")
     s.add_argument("--distill-log")
