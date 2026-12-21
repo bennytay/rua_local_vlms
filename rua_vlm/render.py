@@ -9,7 +9,7 @@ Only a tokenizer (jinja template) is needed here, not torch, so this also runs i
 
 from __future__ import annotations
 
-from functools import cached_property
+import threading
 from typing import Any
 
 from .chat import Message, for_template
@@ -20,12 +20,21 @@ class PromptRenderer:
         self.model = model
         self.enable_thinking = enable_thinking
         self.template_kwargs = dict(template_kwargs or {})
+        self._tokenizer = None
+        self._lock = threading.Lock()
 
-    @cached_property
+    @property
     def tokenizer(self):
-        from transformers import AutoTokenizer
+        # Loaded once under a lock: teacher scoring renders from many threads, and both
+        # functools.cached_property (no lock since Python 3.12) and transformers' lazy imports race
+        # there ("cannot import name 'AutoTokenizer' from 'transformers'" in the GPU smoke test).
+        if self._tokenizer is None:
+            with self._lock:
+                if self._tokenizer is None:
+                    from transformers import AutoTokenizer
 
-        return AutoTokenizer.from_pretrained(self.model)
+                    self._tokenizer = AutoTokenizer.from_pretrained(self.model)
+        return self._tokenizer
 
     @property
     def image_token(self) -> str:
