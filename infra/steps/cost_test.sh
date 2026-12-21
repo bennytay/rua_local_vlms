@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Step 0: measure everything the budget depends on (one A100 80GB, ~4 h), then project the cost.
+# Step 0: measure everything the budget depends on (one A100 80GB, ~4 h), then project the cost, then
+# check the teacher's success rate.
 # Outputs runs/cost_test/{neso18k_inspect.txt, checks.txt, measurements.json, projection.md}.
 # SMOKE=1: the same steps with tiny counts (~20-30 min on the A100), to prove the whole pipeline runs on
 # the GPU before paying for the real measurement. Its numbers are not used for the budget.
 source "$(dirname "$0")/common.sh"
 SMOKE=${SMOKE:-0}
-if [ "$SMOKE" = 1 ]; then OUT=runs/cost_test_smoke; N_TEACHER="--limit 2"; N_STUDENT="--limit 4"; N_SCORE=3; STEPS=3
-else OUT=runs/cost_test; N_TEACHER="--per-task 2"; N_STUDENT="--per-task 4"; N_SCORE=40; STEPS=30; fi
+if [ "$SMOKE" = 1 ]; then OUT=runs/cost_test_smoke; N_TEACHER="--limit 2"; N_STUDENT="--limit 4"; N_SCORE=3; STEPS=3; TEACHER_MIN=8
+else OUT=runs/cost_test; N_TEACHER="--per-task 2"; N_STUDENT="--per-task 4"; N_SCORE=40; STEPS=30; TEACHER_MIN=75; fi
 [ "$SMOKE" = 1 ] && rm -rf $OUT   # smoke runs start clean (rollouts resume, which would skew timings)
 mkdir -p $OUT
 
@@ -29,12 +30,7 @@ $SIM check --episodes data/neso18k_test --live | tee $OUT/checks.txt
 serve molinx-ai/Neso-27B 30000 0.80
 serve Qwen/Qwen3.5-2B 30001 0.60
 
-# 3. Teacher sanity: 20 LIBERO-Spatial episodes in Neso's own context (published: 70.6%).
-$SIM -o model.max_new_tokens=8192 rollout --policy sglang:http://127.0.0.1:30000 \
-  --template-model molinx-ai/Neso-27B --prompt teacher --prefix data/neso18k_test/teacher_prefix.json \
-  --benchmark libero_spatial $N_TEACHER --output $OUT/teacher_check/neso27b/libero_spatial --workers 8 --stage teacher_check
-
-# 4. Student rollout throughput: 40 episodes with the untrained 2B (speed only, success ~0). Its episodes
+# 3. Student rollout throughput: 40 episodes with the untrained 2B (speed only, success ~0). Its episodes
 #    are short, so `cost measure` turns this into a per-turn rate and scales it by Neso-18K's turns per
 #    episode (--reference); still a rough figure, since untrained turns differ in length from real ones.
 #    MuJoCo rendering backend matters a lot (EGL on the GPU vs OSMesa on the CPU): record which one ran.
@@ -45,7 +41,7 @@ $SIM rollout --policy sglang:http://127.0.0.1:30001 --benchmark libero_spatial $
   --first-init 1000000 --output $OUT/student_rollouts --workers 8 --stage cost_test
 ROLL_S=$(( $(date +%s) - T0 ))
 
-# 5. Teacher scoring throughput. Scored on Neso-18K episodes, not on the untrained student's rollouts:
+# 4. Teacher scoring throughput. Scored on Neso-18K episodes, not on the untrained student's rollouts:
 #    the base 2B mostly fails to act (short episodes, short turns), while the SFT student that the study
 #    actually distils writes Neso-like turns. Neso-18K turns have realistic lengths and counts, so the
 #    scoring and distillation rates (and turns per episode) measured here carry over to the study.
@@ -53,7 +49,7 @@ $RUA teacher score --episodes data/neso18k_test --limit $N_SCORE --success-fract
   --prefix data/neso18k_test/teacher_prefix.json --url http://127.0.0.1:30000
 unserve 30000; unserve 30001
 
-# 6. SFT and distillation throughput: 30 optimizer steps each. SFT also without gradient
+# 5. SFT and distillation throughput: 30 optimizer steps each. SFT also without gradient
 #    checkpointing (~25% faster if it fits in 80 GB; an out-of-memory failure is expected and fine).
 $RUA samples build data/neso18k_test --output data/neso18k_test_samples
 $RUA train sft --samples data/neso18k_test_samples --output $OUT/sft --max-steps $STEPS
@@ -61,12 +57,22 @@ $RUA -o sft.gradient_checkpointing=false train sft --samples data/neso18k_test_s
   --max-steps $STEPS || echo "no-checkpointing run failed (likely out of memory): keep gradient checkpointing"
 $RUA train distill --samples $OUT/scored --init Qwen/Qwen3.5-2B --output $OUT/distill --max-steps $STEPS
 
-# 7. Project the study's cost from what was measured.
+# 6. Project the study's cost from what was measured.
 $RUA cost measure --rollouts $OUT/student_rollouts --rollout-wall-s $ROLL_S --reference data/neso18k_test \
   --scoring $OUT/scored/scoring_stats.json --sft-log $OUT/sft/train_log.jsonl $OUT/sft_nockpt/train_log.jsonl \
   --distill-log $OUT/distill/train_log.jsonl --output $OUT/measurements.json
 for C in study lean modal; do   # RunPod (full and lean) and Modal prices
   echo "## $C" && $RUA --config configs/$C.yaml cost project --measurements $OUT/measurements.json
 done | tee $OUT/projection.md
-$RUA report --root $OUT/teacher_check > $OUT/teacher_check.md || true   # published: 70.6% on LIBERO-Spatial
+
+# 7. Teacher sanity, last: Neso-27B plays 20 LIBERO-Spatial episodes in its own context (published: 70.6%).
+#    Its episodes are long (~1K tokens a turn, dozens of turns), so it runs after the measurements are
+#    saved and under its own time limit; finished episodes are kept if the limit cuts it short.
+serve molinx-ai/Neso-27B 30000 0.85
+timeout -k 60 -s INT $((TEACHER_MIN * 60)) $SIM -o model.max_new_tokens=8192 rollout --policy sglang:http://127.0.0.1:30000 \
+  --template-model molinx-ai/Neso-27B --prompt teacher --prefix data/neso18k_test/teacher_prefix.json \
+  --benchmark libero_spatial $N_TEACHER --output $OUT/teacher_check/neso27b/libero_spatial --workers 8 \
+  --stage teacher_check || echo "teacher check stopped at its ${TEACHER_MIN}-minute limit; finished episodes are kept"
+unserve 30000
+$RUA report --root $OUT/teacher_check | tee $OUT/teacher_check.md || true
 rm -rf $OUT/sft/final $OUT/sft_nockpt/final $OUT/distill/final data/neso18k_raw   # throughput runs only
