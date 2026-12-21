@@ -8,7 +8,9 @@ source "$(dirname "$0")/common.sh"
 SMOKE=${SMOKE:-0}
 if [ "$SMOKE" = 1 ]; then OUT=runs/cost_test_smoke; N_TEACHER="--limit 2"; N_STUDENT="--limit 4"; N_SCORE=3; STEPS=3; TEACHER_MIN=8
 else OUT=runs/cost_test; N_TEACHER="--per-task 2"; N_STUDENT="--per-task 4"; N_SCORE=40; STEPS=30; TEACHER_MIN=75; fi
-[ "$SMOKE" = 1 ] && rm -rf $OUT   # smoke runs start clean (rollouts resume, which would skew timings)
+# Start clean, so timings aren't skewed by resumed work. A rerun after a preemption keeps only the
+# teacher check's finished episodes (its rollout resumes); smoke runs drop those too.
+if [ "$SMOKE" = 1 ]; then rm -rf $OUT; else find $OUT -mindepth 1 -maxdepth 1 ! -name teacher_check -exec rm -rf {} + 2>/dev/null || true; fi
 mkdir -p $OUT
 
 # 1. One Neso-18K shard: inspect, convert, and check tokenizers / templates / tool format.
@@ -41,13 +43,19 @@ $SIM rollout --policy sglang:http://127.0.0.1:30001 --benchmark libero_spatial $
   --first-init 1000000 --output $OUT/student_rollouts --workers 8 --stage cost_test
 ROLL_S=$(( $(date +%s) - T0 ))
 
-# 4. Teacher scoring throughput. Scored on Neso-18K episodes, not on the untrained student's rollouts:
+unserve 30001; unserve 30000
+
+# 4. Teacher scoring throughput, with Neso-27B alone on the GPU, served exactly as the study's scoring
+#    step serves it (score_and_distill.sh, $SCORE_FRAC). With the student still loaded the teacher had
+#    ~5 GB left for activations, and its full-vocabulary logprob pass ran out of memory under load.
+# Scored on Neso-18K episodes, not on the untrained student's rollouts:
 #    the base 2B mostly fails to act (short episodes, short turns), while the SFT student that the study
 #    actually distils writes Neso-like turns. Neso-18K turns have realistic lengths and counts, so the
 #    scoring and distillation rates (and turns per episode) measured here carry over to the study.
+serve molinx-ai/Neso-27B 30000 $SCORE_FRAC
 $RUA teacher score --dataset --episodes data/neso18k_test --limit $N_SCORE --success-fraction 1.0 --output $OUT/scored \
   --prefix data/neso18k_test/teacher_prefix.json --url http://127.0.0.1:30000
-unserve 30000; unserve 30001
+unserve 30000
 
 # 5. SFT and distillation throughput: 30 optimizer steps each. SFT also without gradient
 #    checkpointing (~25% faster if it fits in 80 GB; an out-of-memory failure is expected and fine).
@@ -67,11 +75,13 @@ done | tee $OUT/projection.md
 
 # 7. Teacher sanity, last: Neso-27B plays 20 LIBERO-Spatial episodes in its own context (published: 70.6%).
 #    Its episodes are long (~1K tokens a turn, dozens of turns), so it runs after the measurements are
-#    saved and under its own time limit; finished episodes are kept if the limit cuts it short.
+#    saved and under its own time limit; finished episodes are kept if the limit cuts it short (and
+#    written every few minutes, so a preemption keeps them too). 6 workers: the server runs at most 7
+#    requests at once (its Gated DeltaNet state cache), so an 8th would only queue.
 serve molinx-ai/Neso-27B 30000 0.85
 timeout -k 60 -s INT $((TEACHER_MIN * 60)) $SIM -o model.max_new_tokens=8192 rollout --policy sglang:http://127.0.0.1:30000 \
   --template-model molinx-ai/Neso-27B --prompt teacher --prefix data/neso18k_test/teacher_prefix.json \
-  --benchmark libero_spatial $N_TEACHER --output $OUT/teacher_check/neso27b/libero_spatial --workers 8 \
+  --benchmark libero_spatial $N_TEACHER --output $OUT/teacher_check/neso27b/libero_spatial --workers 6 \
   --stage teacher_check || echo "teacher check stopped at its ${TEACHER_MIN}-minute limit; finished episodes are kept"
 unserve 30000
 $RUA report --root $OUT/teacher_check | tee $OUT/teacher_check.md || true

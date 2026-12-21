@@ -5,7 +5,7 @@
 source "$(dirname "$0")/common.sh"
 : "${GPU_NAME:?}"
 OUT=runs/cost_test; P=$OUT/probe_$GPU_NAME; rm -rf $P; mkdir -p $P
-serve molinx-ai/Neso-27B 30000 0.85
+serve molinx-ai/Neso-27B 30000 $SCORE_FRAC
 $RUA teacher score --episodes $OUT/student_rollouts --output $P/scored \
   --prefix data/neso18k_test/teacher_prefix.json --url http://127.0.0.1:30000
 unserve 30000

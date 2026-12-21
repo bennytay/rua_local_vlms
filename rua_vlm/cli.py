@@ -178,10 +178,25 @@ def cmd_teacher(args, cfg: StudyConfig) -> None:
                            concurrency=cfg.distill.scoring_concurrency if cfg.distill.teacher_backend == "sglang" else 1,
                            dataset_targets=_dataset_targets(cfg) if args.dataset else None)
     Path(args.output).mkdir(parents=True, exist_ok=True)
-    (Path(args.output) / "scoring_stats.json").write_text(json.dumps(stats, indent=2))
     print(json.dumps(stats))
+    problem = scoring_problem(stats, max_failed_fraction=args.max_failed_fraction)
+    # scoring_stats.json marks the scoring as done (steps skip it on resume), so a failed scoring
+    # writes its stats under another name.
+    name = "scoring_stats.failed.json" if problem else "scoring_stats.json"
+    (Path(args.output) / name).write_text(json.dumps(stats, indent=2))
+    if problem:
+        raise SystemExit(f"teacher scoring failed: {problem} (see the log for why)")
+
+
+def scoring_problem(stats: dict, *, max_failed_fraction: float = 0.05) -> str | None:
+    """Why a scoring run can't be used, or None. A dead or out-of-memory teacher server shows up as
+    failed turns (connection refused), so too many failures means the scores (and timings) are wrong."""
     if stats["episodes"] and not stats["turns"]:
-        raise SystemExit("teacher scored no turns: nothing to distil (see the log for why)")
+        return "no turn was scored, nothing to distil"
+    tried = stats["turns"] + stats["failed"]
+    if tried and stats["failed"] / tried > max_failed_fraction:
+        return f"{stats['failed']} of {tried} turns failed (limit {max_failed_fraction:.0%})"
+    return None
 
 
 def cmd_overlap(args, cfg: StudyConfig) -> None:
@@ -301,6 +316,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prefix", default="data/neso18k/teacher_prefix.json")
     s.add_argument("--teacher-context", choices=["full", "student"], default="full")
     s.add_argument("--success-fraction", type=float)
+    s.add_argument("--max-failed-fraction", type=float, default=0.05,
+                   help="fail if more than this share of turns could not be scored")
     s.add_argument("--dataset", action="store_true",
                    help="episodes are dataset episodes (Neso-18K): targets are rendered turns, not sampled text")
     s.add_argument("--limit", type=int)

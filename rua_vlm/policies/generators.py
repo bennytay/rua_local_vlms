@@ -44,7 +44,7 @@ class Generator(Protocol):
 class SGLangGenerator:
     """SGLang's native `/generate`: exact prompt text, images as base64 PNG, no server-side template."""
 
-    def __init__(self, url: str, timeout: float = 600.0):
+    def __init__(self, url: str, timeout: float = 1200.0):
         import httpx
 
         self.url = url.rstrip("/")

@@ -11,6 +11,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -117,12 +118,19 @@ def count_episodes(path: str | os.PathLike) -> int:
 
 
 class EpisodeWriter:
-    """Append episodes to numbered shards; safe to resume (skips ids already written)."""
+    """Append episodes to numbered shards; safe to resume (skips ids already written).
 
-    def __init__(self, directory: str | os.PathLike, *, shard_size: int = 200, prefix: str = "part"):
+    A shard is written once `shard_size` episodes are buffered, or once the oldest buffered episode is
+    `max_age_s` old (if set), so that a preempted or killed run loses at most that much work.
+    """
+
+    def __init__(self, directory: str | os.PathLike, *, shard_size: int = 200, prefix: str = "part",
+                 max_age_s: float | None = None):
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.shard_size = shard_size
+        self.max_age_s = max_age_s
+        self._first_at: float | None = None
         self.prefix = prefix
         self._buffer: list[dict] = []
         existing = sorted(self.dir.glob(f"{prefix}-*.parquet"))
@@ -136,7 +144,10 @@ class EpisodeWriter:
             return
         self._buffer.append(episode.to_row())
         self.done_ids.add(episode.id)
-        if len(self._buffer) >= self.shard_size:
+        if self._first_at is None:
+            self._first_at = time.monotonic()
+        too_old = self.max_age_s is not None and time.monotonic() - self._first_at >= self.max_age_s
+        if len(self._buffer) >= self.shard_size or too_old:
             self.flush()
 
     def write_all(self, episodes: Iterable[Episode]) -> None:
@@ -153,6 +164,7 @@ class EpisodeWriter:
         os.replace(tmp, final)
         self._next += 1
         self._buffer.clear()
+        self._first_at = None
 
     def close(self) -> None:
         self.flush()
