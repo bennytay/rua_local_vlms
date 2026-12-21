@@ -25,7 +25,11 @@ clone https://github.com/molinx-ai/Neso.git third_party/neso "$NESO_COMMIT"
 sim_deps() {  # venv
   uv pip install -q --python "$1/bin/python" "robosuite==1.4.1" "mujoco==3.3.7" "numpy==1.26.4" "bddl==1.0.1" \
     easydict "gym==0.25.2" termcolor future scipy jsonschema "mcp==2.3.0" uvicorn starlette anyio \
-    "pyarrow<21" pyyaml pillow httpx "transformers>=5.12" huggingface_hub
+    "pyarrow<21" pyyaml pillow httpx "transformers>=5.12" huggingface_hub jinja2 \
+    cloudpickle h5py imageio imageio-ffmpeg matplotlib tqdm opencv-python-headless
+  # LIBERO's benchmark module imports torch and reads init states with a bare torch.load(), which
+  # torch >= 2.6 refuses (weights_only=True by default): pin a CPU-only torch 2.5 (simulation needs no GPU).
+  uv pip install -q --python "$1/bin/python" --index-url https://download.pytorch.org/whl/cpu "torch==2.5.1"
   [ "${RUA_DEPS_ONLY:-0}" = 1 ] || uv pip install -q --python "$1/bin/python" --no-deps -e "$ROOT"
 }
 
@@ -77,10 +81,25 @@ import os, sys, zipfile
 from huggingface_hub import hf_hub_download
 pkg = sys.argv[1]
 zf = zipfile.ZipFile(hf_hub_download("Sylvest/LIBERO-plus", "assets.zip", repo_type="dataset"))
-top = {n.split("/", 1)[0] for n in zf.namelist() if not n.startswith("__MACOSX")}
-dest = pkg if top == {"assets"} else os.path.join(pkg, "assets")  # README: unzip into libero/libero
-zf.extractall(dest)
-open(os.path.join(pkg, "assets", ".rua_plus_assets"), "w").close()
+# The zip stores the files under a long build-machine prefix (inspire/hdd/.../LIBERO-plus-0/assets/...);
+# LIBERO-plus wants them in libero/libero/assets/, so strip everything up to the first "assets/".
+dest, n = os.path.join(pkg, "assets"), 0
+for info in zf.infolist():
+    parts = info.filename.split("/")
+    if "__MACOSX" in parts or "assets" not in parts or info.is_dir():
+        continue
+    rel = parts[parts.index("assets") + 1:]
+    if not rel or ".." in rel:
+        continue
+    out = os.path.join(dest, *rel)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with zf.open(info) as src, open(out, "wb") as dst:
+        while chunk := src.read(1 << 20):
+            dst.write(chunk)
+    n += 1
+assert os.path.isdir(os.path.join(dest, "scenes")), f"no scenes/ in {dest} after unzipping {n} files"
+print(f"LIBERO-plus: {n} asset files in {dest}")
+open(os.path.join(dest, ".rua_plus_assets"), "w").close()
 PY
   fi
 fi
