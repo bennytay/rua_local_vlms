@@ -21,7 +21,7 @@ from .config import ContextConfig
 from .context import ContextBuilder
 from .episodes import Episode, EpisodeWriter
 from .policies.base import Policy
-from .sim.session import RobotSession
+from .sim.session import RobotSession, codex_tool_content
 from .sim.suites import EpisodeSpec
 from .tools import validate_call
 
@@ -72,10 +72,11 @@ def run_episode(session: RobotSession, policy: Policy, builder: PromptBuilder, t
             t0 = time.perf_counter()
             result = session.call(name, args) if error is None else None
             sim_s += time.perf_counter() - t0
+            wall_s = time.perf_counter() - t0
             if result is None:
-                content = [{"type": "text", "text": error}]
+                content = codex_tool_content(error, wall_s)
             else:
-                content = result.content(len(images))
+                content = result.content(len(images), wall_s=wall_s)
                 images.extend(result.images)
             body.append({"role": "tool", "tool_call_id": call["id"], "name": name, "content": content})
             if session.status.done:

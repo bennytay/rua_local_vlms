@@ -63,3 +63,15 @@ def test_run_many_resumes(tmp_path):
     assert counts["done"] == 4 and counts["errors"] == 0
     again = run_many(job, specs, str(tmp_path / "out"), workers=1)
     assert again["done"] == 4 and len(list(read_metas(tmp_path / "out"))) == 4
+
+
+def test_tool_content_matches_neso18k_codex_layout():
+    from rua_vlm.sim.session import ToolResult
+
+    # Exactly how Neso-18K stores a move result and an error (Codex CLI's MCP wrapper).
+    moved = ToolResult('{"task_success": false}', images=[b"a", b"b"]).content(4, wall_s=1.75291)
+    assert moved == [{"type": "text", "text": 'Wall time: 1.7529 seconds\nOutput:\n{"task_success": false}\n'},
+                     {"type": "image", "index": 4}, {"type": "text", "text": "\n"}, {"type": "image", "index": 5}]
+    error = ToolResult("RuntimeError: Task objective is already complete", is_error=True).content(0, wall_s=0.0062)
+    assert error == [{"type": "text",
+                      "text": "Wall time: 0.0062 seconds\nOutput:\nRuntimeError: Task objective is already complete"}]
