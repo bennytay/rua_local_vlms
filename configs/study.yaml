@@ -49,7 +49,7 @@ distill:                    # step 4: Semi-OPD (per seed)
   temperature: 1.0
   teacher_backend: sglang
   teacher_url: http://127.0.0.1:30000
-  scoring_concurrency: 16   # episodes in flight; SGLang batches their prefills
+  scoring_concurrency: 6    # episodes in flight. Cost test 2026-12-21: 6 = 2343 turns/h (71% prefix-cache hits), 16 = 1548/h (50%)
   output: checkpoints/semi_opd
 
 eval:

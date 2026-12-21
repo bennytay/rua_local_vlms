@@ -89,7 +89,7 @@ class DistillConfig:
     temperature: float = 1.0  # student sampling temperature for rollouts
     teacher_backend: str = "sglang"  # "sglang" (prefill-only server) or "hf"
     teacher_url: str = "http://127.0.0.1:30000"
-    scoring_concurrency: int = 16  # episodes scored in parallel against SGLang (lets it batch prefills)
+    scoring_concurrency: int = 6  # episodes in flight; more evict each other from the prefix cache (cost test)
     output: str = "checkpoints/semi_opd"
     seed: int = 0
 
