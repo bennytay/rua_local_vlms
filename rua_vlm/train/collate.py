@@ -26,6 +26,9 @@ class Encoded:
     target_start: int  # index of the first target token
     vision: dict  # processor outputs other than ids/mask (pixel_values, image_grid_thw, ...)
     teacher: dict | None = None  # Semi-OPD: teacher arrays aligned with the target tokens
+    # Per-token modality (0 text, 1 image, 2 video). Qwen3.5 needs it for multimodal RoPE whenever
+    # images are passed, so it is padded alongside input_ids rather than treated as a vision tensor.
+    mm_token_type_ids: list[int] | None = None
 
 
 class SampleEncoder:
@@ -66,7 +69,9 @@ class SampleEncoder:
         labels = [IGNORE] * start + ids[start:]
         vision = {k: v for k, v in full.items() if k not in ("input_ids", "attention_mask", "token_type_ids",
                                                              "mm_token_type_ids")}
-        return Encoded(sample.key, ids, labels, start, vision, sample.teacher)
+        mm = full.get("mm_token_type_ids")
+        mm = mm[0].tolist() if mm is not None else None
+        return Encoded(sample.key, ids, labels, start, vision, sample.teacher, mm)
 
 
 def collate(batch: list[Encoded], pad_id: int):
@@ -88,6 +93,12 @@ def collate(batch: list[Encoded], pad_id: int):
         labels[i, width - n:] = torch.tensor(e.labels)
         mask[i, width - n:] = 1
     out = {"input_ids": ids, "attention_mask": mask}
+    if any(e.mm_token_type_ids is not None for e in batch):
+        mm = torch.zeros((len(batch), width), dtype=torch.long)  # padding counts as text
+        for i, e in enumerate(batch):
+            if e.mm_token_type_ids is not None:
+                mm[i, width - len(e.mm_token_type_ids):] = torch.tensor(e.mm_token_type_ids)
+        out["mm_token_type_ids"] = mm
     keys = set().union(*(e.vision.keys() for e in batch))
     for k in sorted(keys):
         out[k] = torch.cat([e.vision[k] for e in batch if k in e.vision], dim=0)
