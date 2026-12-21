@@ -67,6 +67,9 @@ image = (
     .add_local_file(REPO / "infra/setup_sim.sh", f"{ROOT}/infra/setup_sim.sh", copy=True)
     .run_commands(f"cd {ROOT} && RUA_DEPS_ONLY=1 bash infra/setup_gpu.sh && RUA_DEPS_ONLY=1 SGLANG=1 bash infra/setup_gpu.sh",
                   f"cd {ROOT} && RUA_DEPS_ONLY=1 PLUS=1 bash infra/setup_sim.sh")
+    # The setup scripts download LIBERO files through the HF cache; the rua-hf Volume mounts there
+    # at run time, and Modal refuses to mount a Volume on a non-empty path.
+    .run_commands("rm -rf /root/.cache/huggingface")
     # Code last, so a code change only re-adds these files.
     .add_local_dir(REPO / "rua_vlm", f"{ROOT}/rua_vlm", ignore=["**/__pycache__"])
     .add_local_dir(REPO / "configs", f"{ROOT}/configs")
