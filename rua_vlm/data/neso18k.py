@@ -28,7 +28,15 @@ from typing import Any
 
 import pyarrow.parquet as pq
 
-from ..chat import Message, bare_tool_name, content_parts, content_text, image_part, normalize_tool_call, text_part
+from ..chat import (
+    Message,
+    bare_tool_name,
+    content_parts,
+    content_text,
+    image_part,
+    normalize_tool_call,
+    text_part,
+)
 from ..episodes import Episode, EpisodeWriter, _image_bytes, shard_paths
 
 log = logging.getLogger(__name__)

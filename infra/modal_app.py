@@ -15,6 +15,7 @@ Volume), and Modal's own function timeout is a second backstop. Set a workspace 
 settings as a third.
 
     pip install modal && modal setup                    # once, on your laptop
+    modal run infra/modal_app.py::preflight --confirm   # CPU only (~$0.30 cap): catches install/data bugs
     modal run infra/modal_app.py::cost_test             # prints the plan and cap, runs nothing
     modal run infra/modal_app.py::cost_test --confirm   # step 0
     modal run infra/modal_app.py::probe_h100 --confirm  # optional: is an H100 cheaper per unit of work?
@@ -194,6 +195,13 @@ def _call(machine: str, script: str, env: dict[str, str], cap_hours: float) -> d
 def _check(result: dict, what: str) -> None:
     if result.get("status") != "ok":
         raise SystemExit(f"{what} stopped: {result.get('status')}")
+
+
+@app.local_entrypoint()
+def preflight(confirm: bool = False, cap_hours: float = 1.0):
+    """CPU only, before cost_test: installs, one real Neso-18K shard, step 0 checks, LIBERO sessions."""
+    if _plan([("preflight (no GPU)", "cpu", cap_hours)], confirm):
+        _check(_call("cpu", "preflight.sh", {"CONFIG": MODAL_CONFIG}, cap_hours), "preflight")
 
 
 @app.local_entrypoint()
