@@ -7,6 +7,7 @@ source "$(dirname "$0")/common.sh"
 SMOKE=${SMOKE:-0}
 if [ "$SMOKE" = 1 ]; then OUT=runs/cost_test_smoke; N_TEACHER="--limit 2"; N_STUDENT="--limit 4"; N_SCORE=3; STEPS=3
 else OUT=runs/cost_test; N_TEACHER="--per-task 2"; N_STUDENT="--per-task 4"; N_SCORE=40; STEPS=30; fi
+[ "$SMOKE" = 1 ] && rm -rf $OUT   # smoke runs start clean (rollouts resume, which would skew timings)
 mkdir -p $OUT
 
 # 1. One Neso-18K shard: inspect, convert, and check tokenizers / templates / tool format.
