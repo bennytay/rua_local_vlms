@@ -30,7 +30,7 @@ sim_deps() {  # venv
 }
 
 # --- LIBERO-PRO ------------------------------------------------------------------------------
-uv venv -q -p "$PY" .venv-libero
+uv venv -q --allow-existing -p "$PY" .venv-libero
 clone https://github.com/Zxy-MLlab/LIBERO-PRO.git third_party/LIBERO-PRO "$LIBERO_PRO_COMMIT"
 sim_deps .venv-libero
 uv pip install -q --python .venv-libero/bin/python --no-deps -e third_party/LIBERO-PRO
@@ -55,7 +55,7 @@ echo "LIBERO-PRO spatial suites installed:"; ls "$B/bddl_files" | grep '^libero_
 
 # --- LIBERO-plus (own venv: it replaces the `libero` package) ---------------------------------
 if [ "${PLUS:-0}" = 1 ]; then
-  uv venv -q -p "$PY" .venv-libero-plus
+  uv venv -q --allow-existing -p "$PY" .venv-libero-plus
   clone https://github.com/sylvestf/LIBERO-plus.git third_party/LIBERO-plus "${LIBERO_PLUS_COMMIT:-main}"
   sim_deps .venv-libero-plus
   uv pip install -q --python .venv-libero-plus/bin/python wand scikit-image
