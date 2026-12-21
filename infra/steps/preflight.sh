@@ -27,6 +27,7 @@ echo "shard: $SHARD"
 try "neso18k inspect" bash -c "set -o pipefail; $RUA neso18k inspect '$SHARD' -n 2 | tee $OUT/neso18k_inspect.txt"
 try "neso18k convert" $RUA neso18k convert "$SHARD" data/neso18k_test --limit 300
 try "samples build" bash -c "set -o pipefail; $RUA samples build data/neso18k_test --output data/neso18k_test_samples | tee $OUT/samples.txt"
+try "training path: real processor, one batch, one forward (CPU)" .venv/bin/python infra/steps/preflight_train.py data/neso18k_test_samples
 try "step 0 checks (LIBERO-PRO venv, live)" bash -c "set -o pipefail; $SIM check --episodes data/neso18k_test --live | tee $OUT/checks.txt"
 try "LIBERO-plus live session" bash -c "set -o pipefail; $SIM_PLUS check --live | tee $OUT/checks_plus.txt"
 rm -rf data/neso18k_raw
