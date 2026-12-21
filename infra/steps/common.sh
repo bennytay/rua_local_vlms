@@ -27,8 +27,12 @@ export PYOPENGL_PLATFORM=$MUJOCO_GL
 serve() {  # serve <model> <port> <mem fraction> [extra sglang args]; waits until healthy
   # SGLang's --mem-fraction-static is a share of the GPU memory that is FREE when that server starts
   # (it leaves free*(1-fraction) for everything else), not a share of the whole GPU.
+  # Triton attention and torch sampling: FlashInfer's kernels are compiled on first use with nvcc, and
+  # the image's nvcc (CUDA 12.8) doesn't match the CUDA 13.2 torch that SGLang installs. Triton compiles
+  # with its own bundled toolchain. (ninja is on PATH too, for anything else that compiles.)
   local model=$1 port=$2 frac=$3; shift 3
-  "$ROOT/.venv-sglang/bin/python" -m sglang.launch_server --model-path "$model" --port "$port" --host 127.0.0.1 \
+  PATH="$ROOT/.venv-sglang/bin:$PATH" "$ROOT/.venv-sglang/bin/python" -m sglang.launch_server \
+    --attention-backend triton --sampling-backend pytorch --model-path "$model" --port "$port" --host 127.0.0.1 \
     --mem-fraction-static "$frac" --context-length 65536 --enable-multimodal "$@" > "logs/sglang_$port.log" 2>&1 &
   echo $! > "logs/sglang_$port.pid"
   local pid=$!
