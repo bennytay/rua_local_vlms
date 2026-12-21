@@ -6,8 +6,8 @@
 # the GPU before paying for the real measurement. Its numbers are not used for the budget.
 source "$(dirname "$0")/common.sh"
 SMOKE=${SMOKE:-0}
-if [ "$SMOKE" = 1 ]; then OUT=runs/cost_test_smoke; N_TEACHER="--limit 2"; N_STUDENT="--limit 4"; N_SCORE=3; STEPS=3; TEACHER_MIN=8
-else OUT=runs/cost_test; N_TEACHER="--per-task 2"; N_STUDENT="--per-task 4"; N_SCORE=40; STEPS=30; TEACHER_MIN=75; fi
+if [ "$SMOKE" = 1 ]; then OUT=runs/cost_test_smoke; N_TEACHER="--limit 2"; N_STUDENT="--limit 4"; N_SCORE=2; STEPS=3; TEACHER_MIN=8
+else OUT=runs/cost_test; N_TEACHER="--per-task 2"; N_STUDENT="--per-task 4"; N_SCORE=20; STEPS=30; TEACHER_MIN=75; fi
 # Start clean, so timings aren't skewed by resumed work. A rerun after a preemption keeps only the
 # teacher check's finished episodes (its rollout resumes); smoke runs drop those too.
 if [ "$SMOKE" = 1 ]; then rm -rf $OUT; else find $OUT -mindepth 1 -maxdepth 1 ! -name teacher_check -exec rm -rf {} + 2>/dev/null || true; fi
@@ -24,13 +24,9 @@ $RUA neso18k inspect "$SHARD" -n 2 | tee $OUT/neso18k_inspect.txt
 $RUA neso18k convert "$SHARD" data/neso18k_test --limit 300
 $SIM check --episodes data/neso18k_test --live | tee $OUT/checks.txt
 
-# 2. Neso-27B and the base student served side by side. Fractions are of the memory free at each start:
-#    teacher 0.80 x ~79 GB = ~63 GB (55.6 GB bf16 weights + ~7 GB KV/state; 16 of 64 layers are full
-#    attention, ~64 KB/token, so ~100K tokens), leaving ~16 GB; student 0.60 of what's left = ~8 GB
-#    (4.5 GB weights + ~3.5 GB KV), leaving the rest for both servers' activations.
-#    (The old 0.72 / 0.15 split left the student less memory than its own weights: it could not start.)
-serve molinx-ai/Neso-27B 30000 0.80
-serve Qwen/Qwen3.5-2B 30001 0.60
+# 2. The base student alone, served as the study's rollout step serves it (rollout.sh). The teacher
+#    isn't needed for rollouts, and loading both left each too little memory.
+serve Qwen/Qwen3.5-2B 30001 0.85
 
 # 3. Student rollout throughput: 40 episodes with the untrained 2B (speed only, success ~0). Its episodes
 #    are short, so `cost measure` turns this into a per-turn rate and scales it by Neso-18K's turns per
@@ -43,7 +39,7 @@ $SIM rollout --policy sglang:http://127.0.0.1:30001 --benchmark libero_spatial $
   --first-init 1000000 --output $OUT/student_rollouts --workers 8 --stage cost_test
 ROLL_S=$(( $(date +%s) - T0 ))
 
-unserve 30001; unserve 30000
+unserve 30001
 
 # 4. Teacher scoring throughput, with Neso-27B alone on the GPU, served exactly as the study's scoring
 #    step serves it (score_and_distill.sh, $SCORE_FRAC). With the student still loaded the teacher had
@@ -52,22 +48,32 @@ unserve 30001; unserve 30000
 #    the base 2B mostly fails to act (short episodes, short turns), while the SFT student that the study
 #    actually distils writes Neso-like turns. Neso-18K turns have realistic lengths and counts, so the
 #    scoring and distillation rates (and turns per episode) measured here carry over to the study.
+#    Two concurrencies (episodes in flight), half the episodes each: the teacher sees each episode's
+#    full history, and the server's prefix cache (~100K tokens) can't hold 16 episodes' histories at
+#    once, so 16 may thrash the cache (every turn re-prefilled from scratch) where 6 keeps hitting it.
+#    `cost measure` takes the faster; its stats record the cache hit rate of each.
 serve molinx-ai/Neso-27B 30000 $SCORE_FRAC
-$RUA teacher score --dataset --episodes data/neso18k_test --limit $N_SCORE --success-fraction 1.0 --output $OUT/scored \
-  --prefix data/neso18k_test/teacher_prefix.json --url http://127.0.0.1:30000
+for C in 6 16; do
+  SKIP=$([ $C = 6 ] && echo 0 || echo $N_SCORE)
+  $RUA teacher score --dataset --episodes data/neso18k_test --skip $SKIP --limit $N_SCORE --concurrency $C \
+    --success-fraction 1.0 --output $OUT/scored_c$C --prefix data/neso18k_test/teacher_prefix.json \
+    --url http://127.0.0.1:30000
+done
 unserve 30000
 
 # 5. SFT and distillation throughput: 30 optimizer steps each. SFT also without gradient
 #    checkpointing (~25% faster if it fits in 80 GB; an out-of-memory failure is expected and fine).
+rm -rf data/neso18k_test_samples
 $RUA samples build data/neso18k_test --output data/neso18k_test_samples
 $RUA train sft --samples data/neso18k_test_samples --output $OUT/sft --max-steps $STEPS
 $RUA -o sft.gradient_checkpointing=false train sft --samples data/neso18k_test_samples --output $OUT/sft_nockpt \
   --max-steps $STEPS || echo "no-checkpointing run failed (likely out of memory): keep gradient checkpointing"
-$RUA train distill --samples $OUT/scored --init Qwen/Qwen3.5-2B --output $OUT/distill --max-steps $STEPS
+# (4 passes over the scored turns, so the 30 steps don't run out of data.)
+$RUA -o distill.epochs_per_round=4 train distill --samples $OUT/scored_c6 $OUT/scored_c16 --init Qwen/Qwen3.5-2B --output $OUT/distill --max-steps $STEPS
 
 # 6. Project the study's cost from what was measured.
 $RUA cost measure --rollouts $OUT/student_rollouts --rollout-wall-s $ROLL_S --reference data/neso18k_test \
-  --scoring $OUT/scored/scoring_stats.json --sft-log $OUT/sft/train_log.jsonl $OUT/sft_nockpt/train_log.jsonl \
+  --scoring $OUT/scored_c6/scoring_stats.json $OUT/scored_c16/scoring_stats.json --strict --sft-log $OUT/sft/train_log.jsonl $OUT/sft_nockpt/train_log.jsonl \
   --distill-log $OUT/distill/train_log.jsonl --output $OUT/measurements.json
 for C in study lean modal; do   # RunPod (full and lean) and Modal prices
   echo "## $C" && $RUA --config configs/$C.yaml cost project --measurements $OUT/measurements.json
