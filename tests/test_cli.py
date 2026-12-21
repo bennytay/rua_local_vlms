@@ -32,3 +32,20 @@ def test_suites():
     specs = [EpisodeSpec("b", "s", t, 0) for t in range(2402)]
     a, b = stratified_sample(specs, 500, 0), stratified_sample(specs, 500, 0)
     assert a == b and len({s.task for s in a}) == 500 and max(s.task for s in a) > 2300
+
+
+def test_cost_measure_scales_short_rollouts_by_reference_turns(tmp_path):
+    from rua_vlm.cost_measure import measure
+    from rua_vlm.episodes import Episode, EpisodeWriter
+
+    def write(path, turns_list):
+        with EpisodeWriter(path) as w:
+            for i, t in enumerate(turns_list):
+                w.write(Episode(id=f"e{i}", messages=[], images=[], meta={"num_turns": t, "success": True}))
+
+    write(tmp_path / "roll", [2, 2, 2, 2])     # untrained student: 8 turns in 60 s
+    write(tmp_path / "ref", [20, 20])          # reference: 20 turns per episode
+    tp = measure(rollouts=str(tmp_path / "roll"), rollout_wall_s=60.0, scoring=None, sft_log=None,
+                 distill_log=None, reference=str(tmp_path / "ref"))
+    assert tp.turns_per_episode == 20
+    assert tp.rollout_episodes_per_hour == 8 * 60 / 20  # 480 turns/h / 20 turns per episode

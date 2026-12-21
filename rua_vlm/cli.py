@@ -209,7 +209,8 @@ def cmd_cost(args, cfg: StudyConfig) -> None:
         from .cost_measure import measure
 
         tp = measure(rollouts=args.rollouts, rollout_wall_s=args.rollout_wall_s, scoring=args.scoring,
-                     sft_log=args.sft_log, distill_log=args.distill_log, workers=args.workers)
+                     sft_log=args.sft_log, distill_log=args.distill_log, workers=args.workers,
+                     reference=args.reference)
         costs.save_measurements(tp, args.output)
         print(json.dumps(tp.__dict__, indent=2))
     else:
@@ -325,6 +326,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--sft-log", nargs="+")
     s.add_argument("--workers", type=int, default=8, help="simulator workers used for --rollouts")
     s.add_argument("--distill-log")
+    s.add_argument("--reference", help="episodes whose turns per episode stand for a trained policy (Neso-18K)")
     s.add_argument("--output", default="runs/cost_test/measurements.json")
     s.set_defaults(fn=cmd_cost)
     return p

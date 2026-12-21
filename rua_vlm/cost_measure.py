@@ -20,15 +20,32 @@ def _log_rate(path: str) -> float | None:
 
 
 def measure(*, rollouts: str | None, rollout_wall_s: float | None, scoring: str | None,
-            sft_log: str | list[str] | None, distill_log: str | None, workers: int = 8) -> Throughput:
+            sft_log: str | list[str] | None, distill_log: str | None, workers: int = 8,
+            reference: str | None = None) -> Throughput:
     """`sft_log` may list several runs (e.g. with and without gradient checkpointing): the fastest
-    one that finished is used, and the study should then use that setting."""
+    one that finished is used, and the study should then use that setting.
+
+    `reference`: episodes whose turn count stands for a trained policy's (Neso-18K). Step 0's rollouts
+    come from the untrained student, whose episodes end after a few turns; with a reference, the rollout
+    rate is measured per turn and divided by the reference's turns per episode, and the reference's
+    turns per episode is what the projection uses for scoring and training volume."""
     tp = Throughput(measured_workers=workers)
+    ref_turns = None
+    if reference:
+        ref_turns = statistics.fmean(m.get("num_turns", 0) for m in read_metas(reference)) or None
+        if ref_turns:
+            tp.turns_per_episode = ref_turns
     if rollouts:
         metas = list(read_metas(rollouts))
-        tp.turns_per_episode = statistics.fmean(m.get("num_turns", 0) for m in metas)
+        own_turns = statistics.fmean(m.get("num_turns", 0) for m in metas)
+        if ref_turns is None:
+            tp.turns_per_episode = own_turns
         if rollout_wall_s:
-            tp.rollout_episodes_per_hour = len(metas) * 3600 / rollout_wall_s
+            if ref_turns and own_turns:
+                turns_per_hour = sum(m.get("num_turns", 0) for m in metas) * 3600 / rollout_wall_s
+                tp.rollout_episodes_per_hour = turns_per_hour / ref_turns
+            else:
+                tp.rollout_episodes_per_hour = len(metas) * 3600 / rollout_wall_s
             tp.eval_episodes_per_hour = tp.rollout_episodes_per_hour
     if scoring:
         stats = json.loads(Path(scoring).read_text())
