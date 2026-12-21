@@ -29,11 +29,19 @@ sim_deps() {  # venv
   [ "${RUA_DEPS_ONLY:-0}" = 1 ] || uv pip install -q --python "$1/bin/python" --no-deps -e "$ROOT"
 }
 
+libero_config() {  # venv: give each venv its own LIBERO config (both packages are `libero`, and
+  # LIBERO asks on stdin where datasets go the first time it is imported without one)
+  local site; site=$("$1/bin/python" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
+  echo "import os; os.environ.setdefault('LIBERO_CONFIG_PATH', '$ROOT/$1/libero_config')" > "$site/rua_libero_config.pth"
+  echo n | "$1/bin/python" -c "import libero.libero" >/dev/null
+}
+
 # --- LIBERO-PRO ------------------------------------------------------------------------------
 uv venv -q --allow-existing -p "$PY" .venv-libero
 clone https://github.com/Zxy-MLlab/LIBERO-PRO.git third_party/LIBERO-PRO "$LIBERO_PRO_COMMIT"
 sim_deps .venv-libero
-uv pip install -q --python .venv-libero/bin/python --no-deps -e third_party/LIBERO-PRO
+uv pip install -q --python .venv-libero/bin/python --no-deps --config-settings editable_mode=compat -e third_party/LIBERO-PRO
+libero_config .venv-libero  # LIBERO has no top-level __init__.py: needs the compat (.pth) editable mode
 B=third_party/LIBERO-PRO/libero/libero
 # LIBERO-PRO's perturbation files are on Hugging Face only (Position = libero_*_swap).
 if [ ! -d "$B/bddl_files/libero_spatial_swap" ]; then
@@ -59,15 +67,20 @@ if [ "${PLUS:-0}" = 1 ]; then
   clone https://github.com/sylvestf/LIBERO-plus.git third_party/LIBERO-plus "${LIBERO_PLUS_COMMIT:-main}"
   sim_deps .venv-libero-plus
   uv pip install -q --python .venv-libero-plus/bin/python wand scikit-image
-  uv pip install -q --python .venv-libero-plus/bin/python --no-deps -e third_party/LIBERO-plus
-  ASSETS=$(.venv-libero-plus/bin/python -c "import libero, os; print(os.path.dirname(libero.__file__))")/libero/assets
-  if [ ! -f "$ASSETS/.rua_plus_assets" ]; then
-    .venv-libero-plus/bin/python - "$ASSETS" <<'PY'
-import sys, zipfile
+  uv pip install -q --python .venv-libero-plus/bin/python --no-deps --config-settings editable_mode=compat -e third_party/LIBERO-plus
+  libero_config .venv-libero-plus
+  # LIBERO has no top-level __init__.py, so locate the inner package (libero/libero) instead.
+  PKG=$(.venv-libero-plus/bin/python -c "import libero.libero as l, os; print(os.path.dirname(l.__file__))")
+  if [ ! -f "$PKG/assets/.rua_plus_assets" ]; then
+    .venv-libero-plus/bin/python - "$PKG" <<'PY'
+import os, sys, zipfile
 from huggingface_hub import hf_hub_download
-path = hf_hub_download("Sylvest/LIBERO-plus", "assets.zip", repo_type="dataset")
-zipfile.ZipFile(path).extractall(sys.argv[1])
-open(sys.argv[1] + "/.rua_plus_assets", "w").close()
+pkg = sys.argv[1]
+zf = zipfile.ZipFile(hf_hub_download("Sylvest/LIBERO-plus", "assets.zip", repo_type="dataset"))
+top = {n.split("/", 1)[0] for n in zf.namelist() if not n.startswith("__MACOSX")}
+dest = pkg if top == {"assets"} else os.path.join(pkg, "assets")  # README: unzip into libero/libero
+zf.extractall(dest)
+open(os.path.join(pkg, "assets", ".rua_plus_assets"), "w").close()
 PY
   fi
 fi
