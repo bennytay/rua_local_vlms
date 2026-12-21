@@ -2,7 +2,7 @@
 
 | generator          | where                      | notes                                              |
 |--------------------|----------------------------|----------------------------------------------------|
-| SGLangGenerator    | GPU pods (student, teacher) | `/generate` with raw text and base64 images         |
+| SGLangGenerator    | cloud GPUs (student, teacher) | `/generate` with raw text and base64 images         |
 | MLXGenerator       | the M2 Air                 | in-process mlx-vlm, bf16 / 8-bit / 4-bit weights    |
 | HFGenerator        | anywhere with torch        | slow reference; tests and debugging                |
 

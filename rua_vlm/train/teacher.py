@@ -4,12 +4,14 @@ For each student rollout turn we build the teacher's own context (Codex prefix +
 message + the episode so far, with every image, as Neso-27B was trained), append the student's
 sampled text verbatim, and ask the teacher for top-k log-probabilities at each of those tokens.
 That is prefill only: no generation, `max_new_tokens=1`. Turns of one episode share their prefix,
-so SGLang's radix cache makes turn t+1 cost little more than its new tokens.
+so SGLang's radix cache makes turn t+1 cost little more than its new tokens. Episodes are scored
+concurrently (`concurrency` requests in flight, so the server can batch them) while each episode's
+turns go in order, which keeps those prefix-cache hits.
 
 Output: scored sample shards (rua_vlm.data.samples) whose `teacher` field holds the arrays the
 distillation loss needs. Token alignment between teacher and student is checked downstream.
 
-Backends: `SGLangScorer` (the A100 pod) and `HFScorer` (reference implementation, tests).
+Backends: `SGLangScorer` (the A100 machine) and `HFScorer` (reference implementation, tests).
 """
 
 from __future__ import annotations
@@ -20,7 +22,9 @@ import json
 import logging
 import math
 import random
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,7 +32,7 @@ import numpy as np
 
 from ..chat import Message
 from ..context import ContextBuilder
-from ..data.samples import Sample, rollout_samples, write_samples
+from ..data.samples import Sample, dataset_rollout_samples, rollout_samples, write_samples
 from ..episodes import Episode, read_episodes
 from ..render import PromptRenderer, image_list, raw_target
 
@@ -130,22 +134,23 @@ class SGLangScorer:
         self.renderer = renderer
         self.k = top_k
         self.margin = margin
-        self.client = httpx.Client(timeout=timeout)
+        self.client = httpx.Client(timeout=timeout, limits=httpx.Limits(max_connections=64))
+        self._tok_lock = threading.Lock()  # fast tokenizers are not safe to share across threads
 
-    def _target_ids(self, prompt: str, target: str) -> list[int]:
+    def _tokenize(self, prompt: str, target: str) -> tuple[list[int], int]:
+        """(target token ids, total text tokens) with one pass over prompt+target."""
         tok = self.renderer.tokenizer
-        head = tok(prompt, add_special_tokens=False)["input_ids"]
-        full = tok(prompt + target, add_special_tokens=False)["input_ids"]
+        with self._tok_lock:
+            head = tok(prompt, add_special_tokens=False)["input_ids"]
+            full = tok(prompt + target, add_special_tokens=False)["input_ids"]
         if full[: len(head)] != head:
             raise ValueError("teacher tokenization of prompt is not a prefix of prompt+target")
-        return full[len(head):]
+        return full[len(head):], len(full)
 
     def score(self, prompt: str, target: str, images: list[bytes]) -> Scored:
         from PIL import Image
 
-        tok = self.renderer.tokenizer
-        ids = self._target_ids(prompt, target)
-        n_text = len(tok(prompt + target, add_special_tokens=False)["input_ids"])
+        ids, n_text = self._tokenize(prompt, target)
         extra = sum(qwen_image_tokens(*Image.open(io.BytesIO(b)).size) - 1 for b in images)
         start = max(0, n_text + extra - len(ids) - self.margin)
         body = {
@@ -214,35 +219,59 @@ def select_episodes(episodes: list[Episode], success_fraction: float, seed: int)
 
 def score_rollouts(episodes_dir: str, output: str, *, scorer, teacher_renderer: PromptRenderer,
                    teacher: TeacherContext, student_builder: ContextBuilder, success_fraction: float = 1.0,
-                   seed: int = 0, limit: int | None = None, turns_per_episode: int = 0) -> dict:
-    """Score every sampled turn of the selected rollouts and write scored sample shards."""
+                   seed: int = 0, limit: int | None = None, turns_per_episode: int = 0,
+                   concurrency: int = 1, dataset_targets=None) -> dict:
+    """Score the chosen turns of the selected rollouts and write scored sample shards.
+
+    `concurrency` episodes are in flight at once (use ~16 against SGLang, 1 for HFScorer).
+    """
     episodes = list(read_episodes(episodes_dir))[:limit]
     chosen = select_episodes(episodes, success_fraction, seed)
     rng = random.Random(seed)
-    stats = {"episodes": len(chosen), "turns": 0, "failed": 0, "target_tokens": 0}
+    # Turn choice is fixed up front, so results don't depend on thread timing.
+    plan = []
+    for e in chosen:
+        # dataset_targets: (student renderer, tools) to score dataset episodes, which have no sampled text
+        found = (rollout_samples(e, student_builder) if dataset_targets is None
+                 else dataset_rollout_samples(e, student_builder, *dataset_targets))
+        by_turn = {s.turn: s for s in found}
+        turns = sorted(by_turn)
+        if 0 < turns_per_episode < len(turns):
+            turns = sorted(rng.sample(turns, turns_per_episode))
+        plan.append((e, [by_turn[t] for t in turns]))
+    stats = {"episodes": len(chosen), "turns": 0, "failed": 0, "target_tokens": 0, "concurrency": concurrency}
+    lock = threading.Lock()
     start = time.perf_counter()
 
-    def scored_samples():
-        for e in chosen:
-            by_turn = {s.turn: s for s in rollout_samples(e, student_builder)}
-            turns = sorted(by_turn)
-            if 0 < turns_per_episode < len(turns):
-                turns = sorted(rng.sample(turns, turns_per_episode))
-            for turn in turns:
-                sample = by_turn[turn]
-                messages = teacher.messages(e.instruction, e.messages[:turn])
-                prompt_text = teacher_renderer.render(messages, teacher.tools, add_generation_prompt=True)
-                target = raw_target(sample.target_text, teacher_renderer.eos_text)
-                try:
-                    s = scorer.score(prompt_text, target, image_list(messages, e.images))
-                except Exception as exc:  # noqa: BLE001 - count and continue; a few odd turns are expected
+    def score_episode(item) -> list[Sample]:
+        e, samples = item
+        out = []
+        for sample in samples:  # in order: each turn extends the previous turn's cached prefix
+            messages = teacher.messages(e.instruction, e.messages[:sample.turn])
+            prompt_text = teacher_renderer.render(messages, teacher.tools, add_generation_prompt=True)
+            target = raw_target(sample.target_text, teacher_renderer.eos_text)
+            try:
+                s = scorer.score(prompt_text, target, image_list(messages, e.images))
+            except Exception as exc:  # noqa: BLE001 - count and continue; a few odd turns are expected
+                with lock:
                     stats["failed"] += 1
-                    log.warning("score %s failed: %s", sample.key, exc)
-                    continue
+                log.warning("score %s failed: %s", sample.key, exc)
+                continue
+            with lock:
                 stats["turns"] += 1
                 stats["target_tokens"] += len(s.target_ids)
-                yield Sample(sample.episode_id, sample.turn, sample.prompt, sample.images,
-                             target_text=sample.target_text, meta=sample.meta, teacher=s.as_dict())
+            out.append(Sample(sample.episode_id, sample.turn, sample.prompt, sample.images,
+                              target_text=sample.target_text, meta=sample.meta, teacher=s.as_dict()))
+        return out
+
+    def scored_samples():
+        if concurrency <= 1:
+            for item in plan:
+                yield from score_episode(item)
+            return
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            for done in pool.map(score_episode, plan):
+                yield from done
 
     write_samples(scored_samples(), output, seed=seed, prefix="scored")
     stats["wall_s"] = time.perf_counter() - start

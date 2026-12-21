@@ -147,6 +147,13 @@ def cmd_train(args, cfg: StudyConfig) -> None:
                           max_steps=args.max_steps, num_workers=args.workers))
 
 
+def _dataset_targets(cfg: StudyConfig):
+    from .render import PromptRenderer
+    from .tools import get_tools
+
+    return PromptRenderer(cfg.model.student, enable_thinking=cfg.model.enable_thinking), get_tools(cfg.context.tools)
+
+
 def cmd_teacher(args, cfg: StudyConfig) -> None:
     from .context import ContextBuilder
     from .render import PromptRenderer
@@ -167,10 +174,14 @@ def cmd_teacher(args, cfg: StudyConfig) -> None:
                            student_builder=ContextBuilder(cfg.context),
                            success_fraction=args.success_fraction if args.success_fraction is not None
                            else cfg.distill.success_fraction, seed=cfg.seed, limit=args.limit,
-                           turns_per_episode=cfg.distill.turns_per_episode)
+                           turns_per_episode=cfg.distill.turns_per_episode,
+                           concurrency=cfg.distill.scoring_concurrency if cfg.distill.teacher_backend == "sglang" else 1,
+                           dataset_targets=_dataset_targets(cfg) if args.dataset else None)
     Path(args.output).mkdir(parents=True, exist_ok=True)
     (Path(args.output) / "scoring_stats.json").write_text(json.dumps(stats, indent=2))
     print(json.dumps(stats))
+    if stats["episodes"] and not stats["turns"]:
+        raise SystemExit("teacher scored no turns: nothing to distil (see the log for why)")
 
 
 def cmd_overlap(args, cfg: StudyConfig) -> None:
@@ -208,7 +219,8 @@ def cmd_cost(args, cfg: StudyConfig) -> None:
         from .cost_measure import measure
 
         tp = measure(rollouts=args.rollouts, rollout_wall_s=args.rollout_wall_s, scoring=args.scoring,
-                     sft_log=args.sft_log, distill_log=args.distill_log)
+                     sft_log=args.sft_log, distill_log=args.distill_log, workers=args.workers,
+                     reference=args.reference)
         costs.save_measurements(tp, args.output)
         print(json.dumps(tp.__dict__, indent=2))
     else:
@@ -289,6 +301,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prefix", default="data/neso18k/teacher_prefix.json")
     s.add_argument("--teacher-context", choices=["full", "student"], default="full")
     s.add_argument("--success-fraction", type=float)
+    s.add_argument("--dataset", action="store_true",
+                   help="episodes are dataset episodes (Neso-18K): targets are rendered turns, not sampled text")
     s.add_argument("--limit", type=int)
     s.set_defaults(fn=cmd_teacher)
 
@@ -321,8 +335,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--rollouts")
     s.add_argument("--rollout-wall-s", type=float)
     s.add_argument("--scoring")
-    s.add_argument("--sft-log")
+    s.add_argument("--sft-log", nargs="+")
+    s.add_argument("--workers", type=int, default=8, help="simulator workers used for --rollouts")
     s.add_argument("--distill-log")
+    s.add_argument("--reference", help="episodes whose turns per episode stand for a trained policy (Neso-18K)")
     s.add_argument("--output", default="runs/cost_test/measurements.json")
     s.set_defaults(fn=cmd_cost)
     return p

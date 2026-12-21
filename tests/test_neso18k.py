@@ -58,3 +58,19 @@ def test_convert_shard(tmp_path):
 def test_extract_instruction():
     assert extract_instruction("blah complete this task:\npick up x") == "pick up x"
     assert extract_instruction("pick up x") == "pick up x"
+
+
+def test_dataset_episodes_give_scoring_targets(tiny_model_path):
+    """Step 0 scores Neso-18K turns with the teacher: each assistant turn becomes a target text."""
+    from rua_vlm.config import ContextConfig
+    from rua_vlm.context import ContextBuilder
+    from rua_vlm.data.samples import dataset_rollout_samples, rollout_samples
+    from rua_vlm.render import PromptRenderer
+    from rua_vlm.tools import get_tools
+
+    episode, _ = convert_row(_row())
+    builder = ContextBuilder(ContextConfig())
+    assert rollout_samples(episode, builder) == []  # no sampled text in dataset turns
+    samples = dataset_rollout_samples(episode, builder, PromptRenderer(tiny_model_path), get_tools("compact"))
+    assert [s.turn for s in samples] == [0, 2, 4]
+    assert all(s.target_text.endswith("<|im_end|>") for s in samples)

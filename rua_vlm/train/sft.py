@@ -39,12 +39,14 @@ def run_sft(cfg: StudyConfig, samples: str | list[str], *, init: str | None = No
     n = count_samples(samples)
     steps = max_steps or steps_for(n, s.batch_size, s.grad_accum, s.epochs)
     log.info("%d samples, %d optimizer steps", n, steps)
-    loader = make_loader(samples, encoder, batch_size=s.batch_size, pad_id=processor.tokenizer.pad_token_id,
-                         num_workers=num_workers, seed=s.seed, epochs=s.epochs)
     loop = LoopConfig(lr=s.lr, warmup_ratio=s.warmup_ratio, weight_decay=s.weight_decay, grad_accum=s.grad_accum,
                       total_steps=steps, save_every=s.save_every, seed=s.seed)
     output.mkdir(parents=True, exist_ok=True)
     (output / "study_config.json").write_text(json.dumps(to_dict(cfg), indent=2))
-    Trainer(model, processor, sft_loss, loop, output).fit(loader)
+    trainer = Trainer(model, processor, sft_loss, loop, output)
+    loader = make_loader(samples, encoder, batch_size=s.batch_size, pad_id=processor.tokenizer.pad_token_id,
+                         num_workers=num_workers, seed=s.seed, epochs=s.epochs,
+                         skip=trainer.samples_seen)
+    trainer.fit(loader)
     log.info("skipped %d over-length samples", encoder.skipped)
     return output / "final"

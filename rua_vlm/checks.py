@@ -103,8 +103,16 @@ def check_live_format(episodes: str | None) -> bool:
         e = next(read_episodes(episodes, with_images=False))
         tool_texts = [p["text"] for m in e.messages if m["role"] == "tool" for p in m["content"] if p["type"] == "text"]
         try:
-            data_shape = _shape(json.loads(tool_texts[1])) if len(tool_texts) > 1 else None
+            # Neso-18K tool text is Codex CLI's wrapper around the MCP result: "Wall time: ...\nOutput:\n{json}".
+            # The rollout loop adds the same wrapper (ToolResult.content); compare the JSON inside it.
+            moves = [t for t in tool_texts if t.startswith("Wall time:")]
+            data_shape = _shape(json.loads(moves[1].split("Output:\n", 1)[1])) if len(moves) > 1 else None
             live_shape = _shape(json.loads(move.text))
+            wrapped = move.content(0, wall_s=0.5)
+            if not (wrapped[0]["text"].startswith("Wall time: 0.5000 seconds\nOutput:\n{")
+                    and [p["type"] for p in wrapped] == ["text", "image", "text", "image"]):
+                ok, detail = False, f"rollout tool content is not laid out like Neso-18K: {wrapped}"
+                return _report("live LIBERO session matches Neso's tool format", ok, detail)
             ok = data_shape == live_shape
             detail += f"; action result structure {'matches' if ok else 'differs from'} Neso-18K"
             if not ok:

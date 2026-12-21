@@ -36,3 +36,14 @@ def test_sample_shards_roundtrip_with_teacher(tmp_path):
     s0 = back[samples[0].key]
     assert s0.teacher["topk_ids"].shape == (3, 4) and s0.prompt == samples[0].prompt
     assert isinstance(next(iter(back.values())), Sample)
+
+
+def test_collate_left_pads_mm_token_type_ids():
+    __import__("pytest").importorskip("torch")
+    from rua_vlm.train.collate import Encoded, collate
+
+    a = Encoded("a", [5, 6, 7], [-100, 6, 7], 1, {}, mm_token_type_ids=[0, 1, 0])
+    b = Encoded("b", [8, 9], [-100, 9], 1, {}, mm_token_type_ids=[1, 0])
+    out, _ = collate([a, b], pad_id=0)
+    assert out["mm_token_type_ids"].tolist() == [[0, 1, 0], [0, 1, 0]]
+    assert out["input_ids"].tolist() == [[5, 6, 7], [0, 8, 9]]

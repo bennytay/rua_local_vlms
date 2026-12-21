@@ -1,0 +1,37 @@
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("modal")
+
+APP = Path(__file__).resolve().parents[1] / "infra" / "modal_app.py"
+
+
+@pytest.fixture(scope="module")
+def modal_app():
+    spec = importlib.util.spec_from_file_location("modal_app", APP)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_nothing_runs_without_confirm(modal_app, capsys):
+    assert modal_app._plan([("sft", "gpu", 30.0)], confirm=False) is False
+    out = capsys.readouterr().out
+    assert "Nothing was started" in out and "cap 30 h" in out
+
+
+def test_machine_rates_match_the_cost_config(modal_app):
+    from rua_vlm.config import load_config
+
+    p = load_config("configs/modal.yaml").prices
+    core, gib = 0.0472, 0.0080  # Modal list prices per core-hour and GiB-hour
+    for name, gpu_rate, rate in (("gpu", 2.689, p.gpu_per_hour), ("sim", 0.742, p.sim_per_hour),
+                                 ("cpu", 0.0, p.cpu_per_hour)):
+        m = modal_app.MACHINES[name]
+        assert rate == pytest.approx(gpu_rate + m["cpu"] * core + m["memory"] / 1024 * gib, abs=0.01)
+    assert modal_app.MACHINES["sim"]["cpu"] == p.sim_cores
+    assert modal_app._rates("configs/modal.yaml")["gpu"] == p.gpu_per_hour
+    with pytest.raises(SystemExit):
+        modal_app._rates("configs/study.yaml")  # RunPod prices must not be used for Modal caps

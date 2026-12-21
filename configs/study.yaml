@@ -22,7 +22,7 @@ sim:
   max_actions: 200          # Neso's LIBERO evaluation limit
   max_turns: 120
   resolution: 256
-  workers: 8
+  workers: 16                # one per sim-machine core
 
 sft:                        # step 1: SFT warm start on Neso-18K
   data: data/neso18k_samples
@@ -49,6 +49,7 @@ distill:                    # step 4: Semi-OPD (per seed)
   temperature: 1.0
   teacher_backend: sglang
   teacher_url: http://127.0.0.1:30000
+  scoring_concurrency: 16   # episodes in flight; SGLang batches their prefills
   output: checkpoints/semi_opd
 
 eval:
@@ -66,7 +67,13 @@ mac:
   subset_episodes: 300
   output: runs/mac
 
-prices:                     # $/h, RunPod community, checked 2026-12-20; refresh before renting
-  a100_80gb: 1.29
-  rtx_4090: 0.34
-  h100_80gb: 2.39
+prices:                     # RunPod community, checked 2026-12-20 (RunPod API); refresh before renting
+  provider: runpod
+  gpu_machine: A100 SXM 80GB      # $1.39 (32 vCPU); A100 PCIe $1.19 when available
+  gpu_per_hour: 1.39
+  sim_machine: RTX 4090/3090/A5000 pod, 16+ vCPU   # $0.16-0.34; pick by vCPU count, the sim is CPU-bound
+  sim_per_hour: 0.34
+  sim_cores: 10                   # 16 vCPU = 8 physical cores + hyperthreads; the cost test measured 8 physical
+  cpu_machine: CPU pod, 8 vCPU
+  cpu_per_hour: 0.12
+  setup_hours: 0.35               # pip installs + weight downloads at each pod start

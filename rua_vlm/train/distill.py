@@ -62,13 +62,15 @@ def run_distill(cfg: StudyConfig, scored: str | list[str], *, init: str, output:
     encoder = SampleEncoder(processor, renderer, get_tools(cfg.context.tools), max_seq_len=d.max_seq_len)
     n = count_samples(scored)
     steps = max_steps or steps_for(n, d.batch_size, d.grad_accum, d.epochs_per_round)
-    loader = make_loader(scored, encoder, batch_size=d.batch_size, pad_id=processor.tokenizer.pad_token_id,
-                         num_workers=num_workers, seed=d.seed, epochs=d.epochs_per_round)
     loop = LoopConfig(lr=d.lr, warmup_ratio=0.05, grad_accum=d.grad_accum, total_steps=steps, seed=d.seed)
     out.mkdir(parents=True, exist_ok=True)
     (out / "study_config.json").write_text(json.dumps(to_dict(cfg), indent=2))
     loss = make_distill_loss(d.loss, clip=d.clip, renormalize=d.renormalize_teacher)
-    Trainer(model, processor, loss, loop, out).fit(loader)
+    trainer = Trainer(model, processor, loss, loop, out)
+    loader = make_loader(scored, encoder, batch_size=d.batch_size, pad_id=processor.tokenizer.pad_token_id,
+                         num_workers=num_workers, seed=d.seed, epochs=d.epochs_per_round,
+                         skip=trainer.samples_seen)
+    trainer.fit(loader)
     log.info("dropped %d misaligned and %d over-length samples", encoder.misaligned, encoder.skipped)
     return out / "final"
 

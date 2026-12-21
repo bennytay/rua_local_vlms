@@ -126,6 +126,34 @@ def test_trainer_reduces_sft_loss(encoder, tmp_path):
     assert (tmp_path / "final" / "toy.pt").exists() and (tmp_path / "train_log.jsonl").read_text()
 
 
+def test_trainer_resumes_from_last_checkpoint(encoder, tmp_path):
+    torch.manual_seed(0)
+    ep = _episode()
+    ep.images = [_png()] * 8
+    batch = collate([encoder.encode(s) for s in sft_samples(ep, ContextBuilder(ContextConfig()))], pad_id=0)
+    cfg = LoopConfig(lr=3e-2, grad_accum=1, total_steps=20, warmup_ratio=0.0, log_every=5)
+    first = Trainer(ToyLM(), encoder.processor.tokenizer, sft_loss, cfg, tmp_path)
+
+    def preempted():
+        for i in range(20):
+            if i == 8:
+                first.save_last()
+                raise KeyboardInterrupt
+            yield batch
+
+    with pytest.raises(KeyboardInterrupt):
+        first.fit(preempted())
+    weights = {n: p.detach().clone() for n, p in first.model.named_parameters()}
+    second = Trainer(ToyLM(), encoder.processor.tokenizer, sft_loss, cfg, tmp_path)
+    assert second.resumed and second.step == 8 and second.samples_seen == first.samples_seen
+    assert all(torch.equal(p, weights[n]) for n, p in second.model.named_parameters())
+    second.fit([batch] * 20)
+    assert second.step == 20 and second.done and not (tmp_path / "last").exists()
+    third = Trainer(ToyLM(), encoder.processor.tokenizer, sft_loss, cfg, tmp_path)
+    third.fit([batch] * 20)  # already finished: no more steps
+    assert third.step == 0
+
+
 def test_cosine_lr():
     assert cosine_lr(0, 100, 10, 1.0) == pytest.approx(0.1)
     assert cosine_lr(10, 100, 10, 1.0) == pytest.approx(1.0)
@@ -159,7 +187,7 @@ def test_sglang_scorer_alignment(tiny_model_path):
     renderer = PromptRenderer(tiny_model_path)
     prompt, target = "<|im_start|>assistant\n<think>", "move it\n</think>\n\nok<|im_end|>"
     scorer = SGLangScorer("http://teacher", renderer, top_k=2, margin=4)
-    ids = scorer._target_ids(prompt, target)
+    ids, _ = scorer._tokenize(prompt, target)
 
     def handler(request):
         body = __import__("json").loads(request.content)
@@ -176,3 +204,66 @@ def test_sglang_scorer_alignment(tiny_model_path):
     scored = scorer.score(prompt, target, [])
     assert scored.target_ids.tolist() == ids
     assert scored.topk_ids[:, 0].tolist() == ids and math.isclose(float(scored.token_logps[0]), -0.5)
+
+
+def test_concurrent_scoring_matches_serial(tiny_model_path, tmp_path):
+    import threading
+    import time
+
+    from rua_vlm.data.samples import read_samples
+    from rua_vlm.episodes import EpisodeWriter
+    from rua_vlm.train.teacher import Scored, TeacherContext, score_rollouts
+
+    eps = tmp_path / "eps"
+    with EpisodeWriter(eps, shard_size=4) as w:
+        for i in range(6):
+            e = _episode(raw=True)
+            e.id = f"e{i}"
+            w.write(e)
+    seen, active, peak = [], [0], [0]
+    lock = threading.Lock()
+
+    class FakeScorer:
+        def score(self, prompt, target, images):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+                seen.append(prompt)
+            time.sleep(0.01)
+            with lock:
+                active[0] -= 1
+            n = len(target)
+            return Scored(np.arange(n), np.zeros((n, 2), dtype=np.int64), np.zeros((n, 2), np.float32),
+                          np.zeros(n, np.float32))
+
+    import numpy as np
+
+    teacher = TeacherContext([], "{task}", compact_tools())
+    renderer = PromptRenderer(tiny_model_path)
+    kwargs = dict(scorer=FakeScorer(), teacher_renderer=renderer, teacher=teacher,
+                  student_builder=ContextBuilder(ContextConfig()), turns_per_episode=2, seed=3)
+    serial = score_rollouts(str(eps), str(tmp_path / "a"), concurrency=1, **kwargs)
+    assert peak[0] == 1
+    parallel = score_rollouts(str(eps), str(tmp_path / "b"), concurrency=4, **kwargs)
+    assert peak[0] > 1 and serial["turns"] == parallel["turns"] == 12
+    keys = lambda d: sorted((s.episode_id, s.turn) for s in read_samples(str(d)))  # noqa: E731
+    assert keys(tmp_path / "a") == keys(tmp_path / "b")
+
+
+def test_length_bucketing_cuts_padding():
+    import random
+
+    from rua_vlm.train.data import EncodedStream
+
+    stream = EncodedStream.__new__(EncodedStream)
+    stream.batch_size, stream.bucket_batches = 8, 16
+    rng = random.Random(0)
+    items = [SimpleNamespace(input_ids=[0] * rng.randint(200, 4000)) for _ in range(128)]
+
+    def padded(seq):
+        return sum(8 * max(len(e.input_ids) for e in seq[i:i + 8]) for i in range(0, len(seq), 8))
+
+    out = list(stream._drain(items, random.Random(1)))
+    assert sorted(map(id, out)) == sorted(map(id, items))
+    real = sum(len(e.input_ids) for e in items)
+    assert padded(out) - real < 0.25 * (padded(items) - real)
