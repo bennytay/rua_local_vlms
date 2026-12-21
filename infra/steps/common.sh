@@ -13,6 +13,17 @@ SIM="$ROOT/.venv-libero/bin/python -m rua_vlm.cli --config $CONFIG"            #
 SIM_PLUS="$ROOT/.venv-libero-plus/bin/python -m rua_vlm.cli --config $CONFIG"  # eval on LIBERO-plus
 mkdir -p logs data checkpoints runs
 
+# MuJoCo renders with EGL on the GPU when the container exposes NVIDIA's EGL driver; if it doesn't,
+# fall back to OSMesa (CPU, slower) instead of failing every rollout. The choice is logged.
+if [ "$MUJOCO_GL" = egl ] && [ -x "$ROOT/.venv-libero/bin/python" ]; then
+  if ! "$ROOT/.venv-libero/bin/python" -c "import mujoco; c = mujoco.GLContext(64, 64); c.make_current(); c.free()" \
+      >/dev/null 2>&1; then
+    echo "WARNING: EGL rendering unavailable here; using OSMesa (CPU) for MuJoCo" >&2
+    export MUJOCO_GL=osmesa
+  fi
+fi
+export PYOPENGL_PLATFORM=$MUJOCO_GL
+
 serve() {  # serve <model> <port> <mem fraction> [extra sglang args]; waits until healthy
   # SGLang's --mem-fraction-static is a share of the GPU memory that is FREE when that server starts
   # (it leaves free*(1-fraction) for everything else), not a share of the whole GPU.
