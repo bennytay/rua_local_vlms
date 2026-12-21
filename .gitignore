@@ -1,9 +1,9 @@
 # Generated or large: datasets, checkpoints, rollouts, teacher scores, MLX exports
-data/
-runs/
-checkpoints/
-outputs/
-wandb/
+/data/
+/runs/
+/checkpoints/
+/outputs/
+/wandb/
 *.safetensors
 *.bin
 *.pt
@@ -20,6 +20,6 @@ __pycache__/
 *.egg-info/
 .DS_Store
 .env
-logs/
+/logs/
 third_party/neso/
 third_party/LIBERO*/
