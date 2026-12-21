@@ -49,3 +49,12 @@ def test_cost_measure_scales_short_rollouts_by_reference_turns(tmp_path):
                  distill_log=None, reference=str(tmp_path / "ref"))
     assert tp.turns_per_episode == 20
     assert tp.rollout_episodes_per_hour == 8 * 60 / 20  # 480 turns/h / 20 turns per episode
+
+
+def test_scoring_problem_flags_dead_teacher():
+    from rua_vlm.cli import scoring_problem
+
+    assert scoring_problem({"episodes": 40, "turns": 300, "failed": 2}) is None
+    assert "no turn" in scoring_problem({"episodes": 40, "turns": 0, "failed": 320})
+    # the 2026-12-21 cost test: the teacher ran out of memory after 5 turns
+    assert "315 of 320" in scoring_problem({"episodes": 40, "turns": 5, "failed": 315})

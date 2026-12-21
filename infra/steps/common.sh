@@ -46,5 +46,25 @@ serve() {  # serve <model> <port> <mem fraction> [extra sglang args]; waits unti
   done
   echo "SGLang on $port did not come up in 30 min; see logs/sglang_$port.log" >&2; tail -40 "logs/sglang_$port.log" >&2; return 1
 }
-unserve() { [ -f "logs/sglang_$1.pid" ] && kill "$(cat "logs/sglang_$1.pid")" 2>/dev/null || true; sleep 5; }
+# Neso-27B for teacher scoring: 0.80 of the free GPU leaves ~13 GB for activations. The full-vocabulary
+# (248K) logprob pass needs several GB under load; with ~5 GB it ran out of memory (cost test, 2026-12-21).
+SCORE_FRAC=0.80
+
+unserve() {  # stop the server on port $1 and wait until it has exited and its GPU memory is free
+  local f="logs/sglang_$1.pid" pid other
+  [ -f "$f" ] || return 0
+  pid=$(cat "$f"); rm -f "$f"
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  kill -9 "$pid" 2>/dev/null || true
+  # The next server sizes itself from the memory free when it starts, so wait for this one's to be released
+  # (only when no other server is still up, since then the GPU can't drain to empty).
+  for other in logs/sglang_*.pid; do [ -f "$other" ] && kill -0 "$(cat "$other")" 2>/dev/null && return 0; done
+  command -v nvidia-smi >/dev/null || return 0
+  for _ in $(seq 1 60); do
+    [ "$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)" -lt 2000 ] && return 0
+    sleep 2
+  done
+  echo "WARNING: GPU memory still in use after stopping the server on $1:" >&2; nvidia-smi >&2 || true
+}
 trap 'unserve 30000; unserve 30001' EXIT

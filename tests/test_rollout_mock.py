@@ -75,3 +75,33 @@ def test_tool_content_matches_neso18k_codex_layout():
     error = ToolResult("RuntimeError: Task objective is already complete", is_error=True).content(0, wall_s=0.0062)
     assert error == [{"type": "text",
                       "text": "Wall time: 0.0062 seconds\nOutput:\nRuntimeError: Task objective is already complete"}]
+
+
+def test_run_many_keeps_finished_episodes_when_interrupted(tmp_path, monkeypatch):
+    import pytest
+
+    import rua_vlm.rollout as rollout
+
+    job = RolloutJob(policy="oracle", model="unused", context=ContextConfig(), max_turns=30)
+    specs = [EpisodeSpec("mock", "mock", 0, i) for i in range(4)]
+    real, calls = rollout._worker_run, []
+
+    def stop_on_third(spec):  # a time limit's SIGINT arriving during the third episode
+        calls.append(spec)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        return real(spec)
+
+    monkeypatch.setattr(rollout, "_worker_run", stop_on_third)
+    with pytest.raises(KeyboardInterrupt):
+        run_many(job, specs, str(tmp_path / "out"), workers=1, shard_size=100)
+    assert len(list(read_metas(tmp_path / "out"))) == 2
+
+
+def test_episode_writer_flushes_old_buffers(tmp_path):
+    builder = ContextBuilder(ContextConfig())
+    ep = run_episode(MockSession(3), Jittery(), builder, compact_tools(), episode_id="d0",
+                     loop=LoopConfig(max_turns=4))
+    w = EpisodeWriter(tmp_path / "eps", shard_size=100, max_age_s=0.0)
+    w.write(ep)   # buffer is already max_age_s old: written now, not at close
+    assert len(list(read_metas(tmp_path / "eps"))) == 1

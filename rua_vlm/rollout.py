@@ -178,29 +178,45 @@ class _closing:
 
 
 def run_many(job: RolloutJob, specs: list[EpisodeSpec], output: str, *, workers: int = 8,
-             shard_size: int = 100) -> dict[str, int]:
-    """Play `specs` with `workers` simulator processes, appending to `output`; resumes."""
-    writer = EpisodeWriter(output, shard_size=shard_size)
+             shard_size: int = 100, max_age_s: float | None = 600.0) -> dict[str, int]:
+    """Play `specs` with `workers` simulator processes, appending to `output`; resumes.
+
+    Finished episodes are written at least every `max_age_s` seconds, and on interruption (SIGINT from
+    a time limit) the buffer is written before exiting, so a cut-short or preempted run keeps its work.
+    """
+    writer = EpisodeWriter(output, shard_size=shard_size, max_age_s=max_age_s)
     todo = [s for s in specs if s.id not in writer.done_ids]
     counts = {"done": len(specs) - len(todo), "success": 0, "errors": 0}
     log.info("%d episodes to play (%d already done)", len(todo), counts["done"])
-    if workers <= 1:
-        _worker_init(job)
-        results = (_worker_run(s) for s in todo)
-        for r in results:
-            _collect(r, writer, counts)
-    else:
-        with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, initargs=(job,)) as pool:
-            pending = {pool.submit(_worker_run, s) for s in todo[: workers * 2]}
-            queue = iter(todo[workers * 2:])
-            while pending:
-                finished, pending = wait(pending, return_when=FIRST_COMPLETED)
-                for f in finished:
-                    _collect(f.result(), writer, counts)
-                    nxt = next(queue, None)
-                    if nxt is not None:
-                        pending.add(pool.submit(_worker_run, nxt))
-    writer.close()
+    try:
+        if workers <= 1:
+            _worker_init(job)
+            for s in todo:
+                _collect(_worker_run(s), writer, counts)
+        else:
+            pool = ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, initargs=(job,))
+            try:
+                pending = {pool.submit(_worker_run, s) for s in todo[: workers * 2]}
+                queue = iter(todo[workers * 2:])
+                while pending:
+                    finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for f in finished:
+                        _collect(f.result(), writer, counts)
+                        nxt = next(queue, None)
+                        if nxt is not None:
+                            pending.add(pool.submit(_worker_run, nxt))
+            except BaseException:
+                # Don't wait for episodes in flight (they can take many minutes): stop the workers.
+                for proc in list(getattr(pool, "_processes", {}).values()):
+                    proc.terminate()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+            pool.shutdown(wait=True)
+    except KeyboardInterrupt:
+        log.warning("interrupted: keeping the %d episodes finished so far", counts["done"])
+        raise
+    finally:
+        writer.close()
     return counts
 
 

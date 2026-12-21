@@ -9,7 +9,7 @@ init_for() { if [ "$ROUND" = 1 ]; then echo "$INIT"; else echo "checkpoints/semi
 TODO=""
 for SEED in $SEEDS; do [ -f runs/semi_opd/s$SEED/r$ROUND/scored/scoring_stats.json ] || TODO="$TODO $SEED"; done
 if [ -n "$TODO" ]; then
-  serve molinx-ai/Neso-27B 30000 0.85
+  serve molinx-ai/Neso-27B 30000 $SCORE_FRAC
   for SEED in $TODO; do
     SCORED=runs/semi_opd/s$SEED/r$ROUND/scored; rm -rf "$SCORED"
     $RUA -o seed="$SEED" teacher score --episodes runs/semi_opd/s$SEED/r$ROUND/rollouts --output "$SCORED" \
