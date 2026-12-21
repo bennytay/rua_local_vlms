@@ -31,7 +31,7 @@ serve Qwen/Qwen3.5-2B 30001 0.60
 # 3. Teacher sanity: 20 LIBERO-Spatial episodes in Neso's own context (published: 70.6%).
 $SIM -o model.max_new_tokens=8192 rollout --policy sglang:http://127.0.0.1:30000 \
   --template-model molinx-ai/Neso-27B --prompt teacher --prefix data/neso18k_test/teacher_prefix.json \
-  --benchmark libero_spatial $N_TEACHER --output $OUT/teacher_rollouts --workers 8 --stage teacher_check
+  --benchmark libero_spatial $N_TEACHER --output $OUT/teacher_check/neso27b/libero_spatial --workers 8 --stage teacher_check
 
 # 4. Student rollout throughput: 40 episodes with the untrained 2B (speed only, success ~0). Its episodes
 #    are short, so `cost measure` turns this into a per-turn rate and scales it by Neso-18K's turns per
@@ -67,5 +67,5 @@ $RUA cost measure --rollouts $OUT/student_rollouts --rollout-wall-s $ROLL_S --re
 for C in study lean modal; do   # RunPod (full and lean) and Modal prices
   echo "## $C" && $RUA --config configs/$C.yaml cost project --measurements $OUT/measurements.json
 done | tee $OUT/projection.md
-$RUA report --root $OUT > $OUT/teacher_check.md || true
+$RUA report --root $OUT/teacher_check > $OUT/teacher_check.md || true   # published: 70.6% on LIBERO-Spatial
 rm -rf $OUT/sft/final $OUT/sft_nockpt/final $OUT/distill/final data/neso18k_raw   # throughput runs only
