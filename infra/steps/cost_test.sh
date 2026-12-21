@@ -15,9 +15,13 @@ $RUA neso18k inspect "$SHARD" -n 2 | tee $OUT/neso18k_inspect.txt
 $RUA neso18k convert "$SHARD" data/neso18k_test --limit 300
 $SIM check --episodes data/neso18k_test --live | tee $OUT/checks.txt
 
-# 2. Neso-27B and the base student served side by side (bf16 teacher ~54 GB).
-serve molinx-ai/Neso-27B 30000 0.72
-serve Qwen/Qwen3.5-2B 30001 0.15
+# 2. Neso-27B and the base student served side by side. Fractions are of the memory free at each start:
+#    teacher 0.80 x ~79 GB = ~63 GB (55.6 GB bf16 weights + ~7 GB KV/state; 16 of 64 layers are full
+#    attention, ~64 KB/token, so ~100K tokens), leaving ~16 GB; student 0.60 of what's left = ~8 GB
+#    (4.5 GB weights + ~3.5 GB KV), leaving the rest for both servers' activations.
+#    (The old 0.72 / 0.15 split left the student less memory than its own weights: it could not start.)
+serve molinx-ai/Neso-27B 30000 0.80
+serve Qwen/Qwen3.5-2B 30001 0.60
 
 # 3. Teacher sanity: 20 LIBERO-Spatial episodes in Neso's own context (published: 70.6%).
 $SIM -o model.max_new_tokens=8192 rollout --policy sglang:http://127.0.0.1:30000 \

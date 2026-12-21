@@ -14,12 +14,22 @@ SIM_PLUS="$ROOT/.venv-libero-plus/bin/python -m rua_vlm.cli --config $CONFIG"  #
 mkdir -p logs data checkpoints runs
 
 serve() {  # serve <model> <port> <mem fraction> [extra sglang args]; waits until healthy
+  # SGLang's --mem-fraction-static is a share of the GPU memory that is FREE when that server starts
+  # (it leaves free*(1-fraction) for everything else), not a share of the whole GPU.
   local model=$1 port=$2 frac=$3; shift 3
   "$ROOT/.venv-sglang/bin/python" -m sglang.launch_server --model-path "$model" --port "$port" --host 127.0.0.1 \
     --mem-fraction-static "$frac" --context-length 65536 --enable-multimodal "$@" > "logs/sglang_$port.log" 2>&1 &
   echo $! > "logs/sglang_$port.pid"
-  for _ in $(seq 1 180); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && return 0; sleep 10; done
-  echo "SGLang on $port did not come up; see logs/sglang_$port.log" >&2; return 1
+  local pid=$!
+  for _ in $(seq 1 180); do
+    curl -sf "http://127.0.0.1:$port/health" >/dev/null && return 0
+    if ! kill -0 "$pid" 2>/dev/null; then   # crashed (e.g. out of memory): fail now, not after 30 min of GPU time
+      echo "SGLang on $port exited during startup; last lines of logs/sglang_$port.log:" >&2
+      tail -40 "logs/sglang_$port.log" >&2; return 1
+    fi
+    sleep 10
+  done
+  echo "SGLang on $port did not come up in 30 min; see logs/sglang_$port.log" >&2; tail -40 "logs/sglang_$port.log" >&2; return 1
 }
 unserve() { [ -f "logs/sglang_$1.pid" ] && kill "$(cat "logs/sglang_$1.pid")" 2>/dev/null || true; sleep 5; }
 trap 'unserve 30000; unserve 30001' EXIT
