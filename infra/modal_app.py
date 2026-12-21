@@ -209,10 +209,15 @@ def preflight(confirm: bool = False, cap_hours: float = 1.0):
 
 
 @app.local_entrypoint()
-def cost_test(confirm: bool = False, cap_hours: float = 5.0):
-    """Step 0. Fits in Modal's $30 monthly credit (estimate ~$14, cap ~$17)."""
-    if _plan([("0 cost test (measures throughput)", "gpu", cap_hours)], confirm):
-        _call("gpu", "cost_test.sh", {"CONFIG": MODAL_CONFIG}, cap_hours)
+def cost_test(confirm: bool = False, cap_hours: float = 5.0, smoke: bool = False):
+    """Step 0. Fits in Modal's $30 monthly credit (estimate ~$14, cap ~$17).
+    --smoke: same steps with tiny counts (cap 0.75 h, ~$2.60) to prove the GPU pipeline end to end first."""
+    if smoke:
+        cap_hours = min(cap_hours, 0.75)
+    what = "0 cost test SMOKE (tiny counts, proves the pipeline)" if smoke else "0 cost test (measures throughput)"
+    if _plan([(what, "gpu", cap_hours)], confirm):
+        _check(_call("gpu", "cost_test.sh", {"CONFIG": MODAL_CONFIG, "SMOKE": "1" if smoke else "0"}, cap_hours),
+               "cost test")
         print("Next: modal volume get rua-runs runs/cost_test ./runs/cost_test")
 
 

@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Step 0: measure everything the budget depends on (one A100 80GB, ~4 h), then project the cost.
 # Outputs runs/cost_test/{neso18k_inspect.txt, checks.txt, measurements.json, projection.md}.
+# SMOKE=1: the same steps with tiny counts (~20-30 min on the A100), to prove the whole pipeline runs on
+# the GPU before paying for the real measurement. Its numbers are not used for the budget.
 source "$(dirname "$0")/common.sh"
-OUT=runs/cost_test; mkdir -p $OUT
+SMOKE=${SMOKE:-0}
+if [ "$SMOKE" = 1 ]; then OUT=runs/cost_test_smoke; N_TEACHER="--limit 2"; N_STUDENT="--limit 4"; STEPS=3
+else OUT=runs/cost_test; N_TEACHER="--per-task 2"; N_STUDENT="--per-task 4"; STEPS=30; fi
+mkdir -p $OUT
 
 # 1. One Neso-18K shard: inspect, convert, and check tokenizers / templates / tool format.
 SHARD=$(.venv/bin/python - <<'PY'
@@ -26,14 +31,14 @@ serve Qwen/Qwen3.5-2B 30001 0.60
 # 3. Teacher sanity: 20 LIBERO-Spatial episodes in Neso's own context (published: 70.6%).
 $SIM -o model.max_new_tokens=8192 rollout --policy sglang:http://127.0.0.1:30000 \
   --template-model molinx-ai/Neso-27B --prompt teacher --prefix data/neso18k_test/teacher_prefix.json \
-  --benchmark libero_spatial --per-task 2 --output $OUT/teacher_rollouts --workers 8 --stage teacher_check
+  --benchmark libero_spatial $N_TEACHER --output $OUT/teacher_rollouts --workers 8 --stage teacher_check
 
 # 4. Student rollout throughput: 40 episodes with the untrained 2B (speed only, success ~0).
 #    MuJoCo rendering backend matters a lot (EGL on the GPU vs OSMesa on the CPU): record which one ran.
 .venv-libero/bin/python -c "import os, mujoco; print('MUJOCO_GL', os.environ.get('MUJOCO_GL'), 'mujoco', mujoco.__version__)" \
   | tee $OUT/render_backend.txt
 T0=$(date +%s)
-$SIM rollout --policy sglang:http://127.0.0.1:30001 --benchmark libero_spatial --per-task 4 \
+$SIM rollout --policy sglang:http://127.0.0.1:30001 --benchmark libero_spatial $N_STUDENT \
   --first-init 1000000 --output $OUT/student_rollouts --workers 8 --stage cost_test
 ROLL_S=$(( $(date +%s) - T0 ))
 
@@ -45,10 +50,10 @@ unserve 30000; unserve 30001
 # 6. SFT and distillation throughput: 30 optimizer steps each. SFT also without gradient
 #    checkpointing (~25% faster if it fits in 80 GB; an out-of-memory failure is expected and fine).
 $RUA samples build data/neso18k_test --output data/neso18k_test_samples
-$RUA train sft --samples data/neso18k_test_samples --output $OUT/sft --max-steps 30
+$RUA train sft --samples data/neso18k_test_samples --output $OUT/sft --max-steps $STEPS
 $RUA -o sft.gradient_checkpointing=false train sft --samples data/neso18k_test_samples --output $OUT/sft_nockpt \
-  --max-steps 30 || echo "no-checkpointing run failed (likely out of memory): keep gradient checkpointing"
-$RUA train distill --samples $OUT/scored --init Qwen/Qwen3.5-2B --output $OUT/distill --max-steps 30
+  --max-steps $STEPS || echo "no-checkpointing run failed (likely out of memory): keep gradient checkpointing"
+$RUA train distill --samples $OUT/scored --init Qwen/Qwen3.5-2B --output $OUT/distill --max-steps $STEPS
 
 # 7. Project the study's cost from what was measured.
 $RUA cost measure --rollouts $OUT/student_rollouts --rollout-wall-s $ROLL_S \
