@@ -180,6 +180,8 @@ def cmd_teacher(args, cfg: StudyConfig) -> None:
     Path(args.output).mkdir(parents=True, exist_ok=True)
     (Path(args.output) / "scoring_stats.json").write_text(json.dumps(stats, indent=2))
     print(json.dumps(stats))
+    if stats["episodes"] and not stats["turns"]:
+        raise SystemExit("teacher scored no turns: nothing to distil (see the log for why)")
 
 
 def cmd_overlap(args, cfg: StudyConfig) -> None:
