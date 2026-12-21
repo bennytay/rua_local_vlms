@@ -32,7 +32,7 @@ import numpy as np
 
 from ..chat import Message
 from ..context import ContextBuilder
-from ..data.samples import Sample, rollout_samples, write_samples
+from ..data.samples import Sample, dataset_rollout_samples, rollout_samples, write_samples
 from ..episodes import Episode, read_episodes
 from ..render import PromptRenderer, image_list, raw_target
 
@@ -220,7 +220,7 @@ def select_episodes(episodes: list[Episode], success_fraction: float, seed: int)
 def score_rollouts(episodes_dir: str, output: str, *, scorer, teacher_renderer: PromptRenderer,
                    teacher: TeacherContext, student_builder: ContextBuilder, success_fraction: float = 1.0,
                    seed: int = 0, limit: int | None = None, turns_per_episode: int = 0,
-                   concurrency: int = 1) -> dict:
+                   concurrency: int = 1, dataset_targets=None) -> dict:
     """Score the chosen turns of the selected rollouts and write scored sample shards.
 
     `concurrency` episodes are in flight at once (use ~16 against SGLang, 1 for HFScorer).
@@ -231,7 +231,10 @@ def score_rollouts(episodes_dir: str, output: str, *, scorer, teacher_renderer: 
     # Turn choice is fixed up front, so results don't depend on thread timing.
     plan = []
     for e in chosen:
-        by_turn = {s.turn: s for s in rollout_samples(e, student_builder)}
+        # dataset_targets: (student renderer, tools) to score dataset episodes, which have no sampled text
+        found = (rollout_samples(e, student_builder) if dataset_targets is None
+                 else dataset_rollout_samples(e, student_builder, *dataset_targets))
+        by_turn = {s.turn: s for s in found}
         turns = sorted(by_turn)
         if 0 < turns_per_episode < len(turns):
             turns = sorted(rng.sample(turns, turns_per_episode))

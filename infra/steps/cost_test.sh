@@ -45,7 +45,7 @@ ROLL_S=$(( $(date +%s) - T0 ))
 #    the base 2B mostly fails to act (short episodes, short turns), while the SFT student that the study
 #    actually distils writes Neso-like turns. Neso-18K turns have realistic lengths and counts, so the
 #    scoring and distillation rates (and turns per episode) measured here carry over to the study.
-$RUA teacher score --episodes data/neso18k_test --limit $N_SCORE --success-fraction 1.0 --output $OUT/scored \
+$RUA teacher score --dataset --episodes data/neso18k_test --limit $N_SCORE --success-fraction 1.0 --output $OUT/scored \
   --prefix data/neso18k_test/teacher_prefix.json --url http://127.0.0.1:30000
 unserve 30000; unserve 30001
 

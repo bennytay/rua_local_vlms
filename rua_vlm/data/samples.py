@@ -97,6 +97,22 @@ def rollout_samples(episode: Episode, builder: ContextBuilder) -> list[Sample]:
     return out
 
 
+def dataset_rollout_samples(episode: Episode, builder: ContextBuilder, renderer, tools: list[dict] | None) -> list[Sample]:
+    """Like `rollout_samples`, for dataset episodes (Neso-18K), whose turns have no sampled `raw` text:
+    the target is the assistant turn rendered by the student template (what SFT trains toward).
+    Step 0 scores these to time the teacher on turns of realistic length."""
+    body = episode.messages
+    out = []
+    for i, m in enumerate(body):
+        if m.get("role") != "assistant":
+            continue
+        prompt, images = compact_images(builder.build(episode.instruction, body[:i]), episode.images)
+        _, target_text = renderer.split_target(prompt, m, tools)
+        out.append(Sample(episode.id, i, prompt, images, target_text=target_text,
+                          meta={"source": "dataset", "success": episode.success}))
+    return out
+
+
 def iter_samples(episodes: Iterable[Episode], fn, **kwargs) -> Iterator[Sample]:
     for e in episodes:
         yield from fn(e, **kwargs)
