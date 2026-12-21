@@ -23,7 +23,11 @@ dependencies = [
 # LIBERO venv: Neso's environment layer (installed from third_party/neso) plus its MCP pins.
 sim = ["jsonschema>=4.20", "scipy>=1.11", "mcp>=2.3"]
 # GPU training / scoring venv.
-train = ["torch>=2.5", "transformers>=5.12", "accelerate>=1.0", "safetensors>=0.4", "peft>=0.13"]
+# flash-linear-attention: Qwen3.5's Gated DeltaNet layers (48 of 64 / 18 of 24) use its Triton kernels
+# when installed; without it transformers falls back to a slow pure-torch loop, which would make the
+# cost test's SFT and distillation throughput (and so the whole budget) look far worse than it is.
+train = ["torch>=2.5", "transformers>=5.12", "accelerate>=1.0", "safetensors>=0.4", "peft>=0.13",
+         "flash-linear-attention>=0.6; sys_platform == 'linux'"]
 # SGLang (serving the student and Neso-27B) gets its own venv; see infra/setup_gpu.sh.
 mac = ["mlx-vlm>=0.3", "psutil>=5.9"]
 # Laptop side of the Modal runs (infra/modal_app.py).

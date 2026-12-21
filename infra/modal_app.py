@@ -121,6 +121,7 @@ def _run_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
         status = "time cap reached"
     stop.set()
     runs.commit()
+    hf_cache.commit()  # weights downloaded by this step are reused by later steps
     return {"script": script, "status": status, "hours": round((time.time() - start) / HOUR, 2)}
 
 
