@@ -75,7 +75,8 @@ class RecordingGateway:
         return self._index[image]
 
     def settings(self) -> dict:
-        return {"model": self.renderer.model, "temperature": self.sampling.temperature, "top_p": self.sampling.top_p,
+        # The renderer's model only supplies the chat format; Player.label says who played.
+        return {"chat_format": self.renderer.model, "temperature": self.sampling.temperature, "top_p": self.sampling.top_p,
                 "max_new_tokens": self.sampling.max_new_tokens}
 
     def close(self) -> None:
