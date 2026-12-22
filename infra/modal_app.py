@@ -124,9 +124,9 @@ def _run_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
 def _hf_secret() -> list[modal.Secret]:
     """The Hugging Face token, if it exists. Only SAM 3's gated weights need it, so preflight can still
     check everything else without."""
-    if not modal.is_local():
-        return []
     secret = modal.Secret.from_name("huggingface", required_keys=["HF_TOKEN"])
+    if not modal.is_local():  # in the container the list must match what was attached when it started
+        return [secret] if "HF_TOKEN" in os.environ else []
     try:
         secret.hydrate()
     except modal.exception.NotFoundError as exc:
