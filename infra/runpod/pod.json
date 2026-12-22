@@ -13,5 +13,5 @@
     "NVIDIA_DRIVER_CAPABILITIES": "all"
   },
   "entrypoint": ["/bin/bash", "-c"],
-  "cmd": ["set -e; apt-get update -qq; apt-get install -y -qq git curl ca-certificates build-essential libegl1 libgl1 libglvnd0 libosmesa6 libglib2.0-0 >/dev/null; cd /workspace; [ -d rua ] || git clone -q https://github.com/bennytay/rua_local_vlms.git rua; cd rua; git pull -q --ff-only; exec bash infra/runpod/run.sh"]
+  "cmd": ["set -e; echo 'int cuInit(unsigned);int printf(const char*,...);int main(){int e=cuInit(0);printf(\"cuInit: %d\\n\",e);return e!=0;}' > /tmp/gpu.c; gcc -o /tmp/gpu /tmp/gpu.c -l:libcuda.so.1; /tmp/gpu || { echo 'this machine cannot start its GPU: delete the pod'; exit 1; }; apt-get update -qq; apt-get install -y -qq git curl ca-certificates build-essential libegl1 libgl1 libglvnd0 libosmesa6 libglib2.0-0 >/dev/null; cd /workspace; [ -d rua ] || git clone -q https://github.com/bennytay/rua_local_vlms.git rua; cd rua; git pull -q --ff-only; exec bash infra/runpod/run.sh"]
 }
