@@ -3,8 +3,9 @@
 Neso-18K rows are (id, images, messages): `messages` is the whole dialogue as a JSON string, and
 the k-th content block with type "image" is images[k]. The dialogue was recorded through Codex,
 so it opens with Codex's system/developer instructions, a user message with Codex's own
-<environment_context> block, and then a user message that wraps the task ("You are assigned this
-robot task:\n{task}\n\nUse the tools provided ..."). Tool names may carry a Codex MCP namespace.
+<environment_context> block, and then a user message that wraps the task in one of about
+20 wordings ("You are assigned this robot task:\n{task}\n\nUse the tools provided ..."). Tool names may
+carry a Codex MCP namespace.
 
 Conversion keeps the episode body (assistant turns with reasoning and tool calls, tool results
 with images), strips namespaces, and moves the task into meta. Codex's prefix is saved once to
@@ -41,11 +42,10 @@ from ..episodes import Episode, EpisodeWriter, _image_bytes, shard_paths
 
 log = logging.getLogger(__name__)
 
-_TASK_PATTERNS = (
-    re.compile(r"assigned this robot task:\s*\n(?P<task>.+?)\s*(?:\n\s*\nUse the tools provided\b.*)?$", re.S | re.I),
-    re.compile(r"complete this task:\s*\n(?P<task>.+?)\s*$", re.S | re.I),
-    re.compile(r"task:\s*(?P<task>.+?)\s*$", re.S | re.I),
-)
+# Neso-18K words the task message in about 20 ways (tests/test_neso18k.py lists them). In all of them the
+# task has a line to itself, sometimes after a label; the other lines are headings or name the MCP server.
+_TASK_LABEL = re.compile(r"(?:robot task|task to complete|task):\s*", re.I)
+_MCP_SERVER = "`robot`"
 # A user message that is nothing but one <tag>...</tag> block is Codex context, not the task.
 _CONTEXT_BLOCK = re.compile(r"\s*<(?P<tag>\w+)>.*</(?P=tag)>\s*", re.S)
 _REASONING_KEYS = ("reasoning_content", "reasoning", "thinking")
@@ -57,11 +57,13 @@ class ConversionError(ValueError):
 
 
 def extract_instruction(text: str) -> str:
-    for pattern in _TASK_PATTERNS:
-        m = pattern.search(text)
-        if m:
-            return m.group("task").strip()
-    return text.strip()
+    """The bare task from a Neso-18K task message. Raises if it is not clear which line that is."""
+    lines = [line.strip() for line in text.splitlines()]
+    tasks = [line for line in lines
+             if line and _MCP_SERVER not in line and not line.startswith("#") and not line.endswith(":")]
+    if len(tasks) != 1:
+        raise ConversionError(f"cannot find the task in {text[:200]!r}")
+    return _TASK_LABEL.sub("", tasks[0], count=1) if _TASK_LABEL.match(tasks[0]) else tasks[0]
 
 
 def _reasoning(message: dict) -> str | None:

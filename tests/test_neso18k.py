@@ -87,10 +87,42 @@ def test_only_environment_context_is_rejected():
         convert_row(row)
 
 
-def test_extract_instruction():
-    assert extract_instruction(TASK_MESSAGE) == TASK
-    assert extract_instruction("blah complete this task:\npick up x") == "pick up x"
-    assert extract_instruction("pick up x") == "pick up x"
+# Every wording found in 96 Neso-18K rows.
+WORDINGS = [
+    "You are assigned this robot task:\n{T}\n\nUse the tools provided by the configured MCP server `robot` to access and control the robot and complete this task.",
+    "The configured `robot` MCP server gives you access to the robot and its control tools. Use these tools to carry out the task below:\n{T}",
+    "The configured MCP server `robot` provides tools for accessing and controlling the robot. Use those tools to complete the following task:\n{T}",
+    "Goal:\n{T}\n\nUse the configured MCP server `robot` to access and control the robot and achieve this goal.",
+    "Your goal is:\n{T}\n\nAccess the robot through the configured `robot` MCP server and use its tools to control the robot and accomplish this goal.",
+    "Objective:\n{T}\n\nConnect to the configured MCP server `robot` and use its robot-control tools to achieve this objective.",
+    "Task objective:\n{T}\n\nAccess the robot through the configured MCP server `robot`, then use its tools to control the robot and reach this objective.",
+    "Connect to the configured MCP server `robot` and use its tools to control the robot and complete this task:\n{T}",
+    "Connect to the configured `robot` MCP server. Use its tools to control the robot and carry out this task:\n{T}",
+    "Please complete this task by connecting to the configured MCP server `robot` and controlling the robot through its tools:\n{T}",
+    "Carry out the following instruction by accessing the configured `robot` MCP server and using its tools to control the robot:\n{T}",
+    "Access the robot in the current environment through the configured MCP server `robot`. Use its tools to control the robot and accomplish this task:\n{T}",
+    "Control the robot through the tools exposed by the configured MCP server `robot` to complete the following task:\n{T}",
+    "Task to complete: {T}\nAccess and control the robot using the tools of the configured `robot` MCP server.",
+    "Robot task: {T}\nConnect to the configured MCP server `robot` and use its tools to control the robot and complete the task.",
+    "Task: {T}\nConnect to the configured `robot` MCP server and control the robot through its tools to complete this task.",
+    "For this robot task:\n{T}\n\nAccess the configured MCP server `robot` and use the tools it provides to control the robot and complete the task.",
+    "## Task\n{T}\n\n## Robot access\nUse the configured MCP server `robot` to access the robot, then control it with the server's tools to complete the task above.",
+    "{T}\n\nConnect to the configured `robot` MCP server and use its tools to control the robot until the task is complete.",
+    "{T}\n\nComplete this task by controlling the robot with the tools provided by the configured `robot` MCP server.",
+]
+
+
+@pytest.mark.parametrize("wording", WORDINGS)
+@pytest.mark.parametrize("task", [TASK, "Pick up the black bowl originally on the stove.",
+                                  "Place the black bowl you are holding on the plate."])
+def test_extract_instruction(wording, task):
+    assert extract_instruction(wording.replace("{T}", task)) == task
+
+
+@pytest.mark.parametrize("text", ["Goal:\n", "pick up x\nthen dance", "Use `robot`."])
+def test_unclear_task_is_rejected(text):
+    with pytest.raises(ConversionError, match="cannot find the task"):
+        extract_instruction(text)
 
 
 def test_dataset_episodes_give_scoring_targets(tiny_model_path):
