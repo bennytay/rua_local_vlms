@@ -130,6 +130,12 @@ def test_the_study_checks_the_student_early_then_does_the_rest(checkout):
     assert not any("pilot.yaml" in c for c in _run(checkout, "study"))
 
 
+def test_the_early_check_can_run_alone(checkout, monkeypatch):
+    monkeypatch.setenv("PILOT_ONLY", "1")
+    calls = _run(checkout, "study")
+    assert any("pilot.yaml" in c for c in calls) and not any("study.yaml collect" in c for c in calls)
+
+
 def test_the_study_stops_if_the_student_learned_nothing(checkout):
     out = subprocess.run(["bash", "infra/steps/study.sh"], cwd=checkout, env={**os.environ, "GATE": "3"},
                          capture_output=True, text=True, timeout=120)
