@@ -2,9 +2,10 @@
 
 Neso-18K rows are (id, images, messages): `messages` is the whole dialogue as a JSON string, and
 the k-th content block with type "image" is images[k]. The dialogue was recorded through Codex,
-so it opens with Codex's system/developer instructions and a user message that wraps the task
-("Connect to the configured MCP server `robot` ... complete this task:\n{task}"), and tool names
-may carry a Codex MCP namespace.
+so it opens with Codex's system/developer instructions, a user message with Codex's own
+<environment_context> block, and then a user message that wraps the task in one of about
+20 wordings ("You are assigned this robot task:\n{task}\n\nUse the tools provided ..."). Tool names may
+carry a Codex MCP namespace.
 
 Conversion keeps the episode body (assistant turns with reasoning and tool calls, tool results
 with images), strips namespaces, and moves the task into meta. Codex's prefix is saved once to
@@ -41,10 +42,12 @@ from ..episodes import Episode, EpisodeWriter, _image_bytes, shard_paths
 
 log = logging.getLogger(__name__)
 
-_TASK_PATTERNS = (
-    re.compile(r"complete this task:\s*\n(?P<task>.+?)\s*$", re.S | re.I),
-    re.compile(r"task:\s*(?P<task>.+?)\s*$", re.S | re.I),
-)
+# Neso-18K words the task message in about 20 ways (tests/test_neso18k.py lists them). In all of them the
+# task has a line to itself, sometimes after a label; the other lines are headings or name the MCP server.
+_TASK_LABEL = re.compile(r"(?:robot task|task to complete|task):\s*", re.I)
+_MCP_SERVER = "`robot`"
+# A user message that is nothing but one <tag>...</tag> block is Codex context, not the task.
+_CONTEXT_BLOCK = re.compile(r"\s*<(?P<tag>\w+)>.*</(?P=tag)>\s*", re.S)
 _REASONING_KEYS = ("reasoning_content", "reasoning", "thinking")
 _PREFIX_ROLES = ("system", "developer")
 
@@ -54,11 +57,13 @@ class ConversionError(ValueError):
 
 
 def extract_instruction(text: str) -> str:
-    for pattern in _TASK_PATTERNS:
-        m = pattern.search(text)
-        if m:
-            return m.group("task").strip()
-    return text.strip()
+    """The bare task from a Neso-18K task message. Raises if it is not clear which line that is."""
+    lines = [line.strip() for line in text.splitlines()]
+    tasks = [line for line in lines
+             if line and _MCP_SERVER not in line and not line.startswith("#") and not line.endswith(":")]
+    if len(tasks) != 1:
+        raise ConversionError(f"cannot find the task in {text[:200]!r}")
+    return _TASK_LABEL.sub("", tasks[0], count=1) if _TASK_LABEL.match(tasks[0]) else tasks[0]
 
 
 def _reasoning(message: dict) -> str | None:
@@ -128,8 +133,10 @@ def convert_row(row: dict) -> tuple[Episode, list[Message]]:
                 _parts(m.get("content"), cursor, keep_images=False)
                 continue
             if role == "user":
-                instruction = extract_instruction(content_text(m.get("content")))
-                prefix.append({"role": "user", "content": content_text(m.get("content"))})
+                text = content_text(m.get("content"))
+                if not _CONTEXT_BLOCK.fullmatch(text):
+                    instruction = extract_instruction(text)
+                prefix.append({"role": "user", "content": text})
                 _parts(m.get("content"), cursor, keep_images=False)
                 continue
             raise ConversionError(f"message {i}: {role!r} before the task message")
@@ -209,7 +216,7 @@ def iter_raw_rows(source: str, limit: int | None = None) -> Iterator[dict]:
 def convert(source: str, output: str, *, limit: int | None = None, shard_size: int = 200) -> dict[str, Any]:
     out = Path(output)
     stats: Counter = Counter()
-    prefix_saved = (out / "teacher_prefix.json").exists()
+    prefix_saved = False  # always rewritten, so a prefix from an older conversion cannot linger
     with EpisodeWriter(out, shard_size=shard_size) as writer:
         for row in iter_raw_rows(source, limit):
             try:
