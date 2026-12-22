@@ -1,5 +1,6 @@
 """The cloud step scripts, run for real in a scratch checkout where every program is a recorder."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -22,6 +23,8 @@ if args[:2] == ["-m", "rua_vlm.cli"]:
     if "score" in args:
         Path("data/smoke_scored_samples").mkdir(parents=True, exist_ok=True)
         Path("data/smoke_scored_samples/scoring_stats.json").write_text("{{}}")
+    if "gate" in args:
+        sys.exit(int(os.environ.get("GATE", 0)))
 elif args[:2] == ["-m", "sglang.launch_server"]:
     from http.server import BaseHTTPRequestHandler, HTTPServer
     port = int(args[args.index("--port") + 1])
@@ -107,3 +110,68 @@ def test_cpu_rendering_settings_reach_the_simulator(checkout):
     _run(checkout, "practice", MUJOCO_GL="osmesa")
     env = read_env_file(checkout / "logs/libero_osmesa.sh")
     assert env["MUJOCO_GL"] == env["PYOPENGL_PLATFORM"] == "osmesa"
+
+
+def _served(calls):
+    return [c.split()[1] for c in calls if c.startswith("serve")]
+
+
+def test_the_study_checks_the_student_early_then_does_the_rest(checkout):
+    calls = _run(checkout, "study")
+    did = [(c.split()[2], c.split()[3]) for c in calls if c.startswith("rua")]
+    pilot, study = "configs/pilot.yaml", "configs/study.yaml"
+    assert did == [(study, "check"),
+                   *((pilot, c) for c in ("collect", "lengths", "samples", "lengths", "train", "eval", "report", "gate")),
+                   *((study, c) for c in ("collect", "eval", "lengths", "samples", "lengths", "train", "eval", "eval",
+                                          "report"))]
+    assert _served(calls) == ["Haodong082399/Fast-RUA-27B-RL", "checkpoints/pilot_sft/final",
+                              "Haodong082399/Fast-RUA-27B-RL", "Qwen/Qwen3.5-2B", "checkpoints/sft/final"]
+    (checkout / "calls.txt").unlink()  # run again, as after an interruption: the pilot is not repeated
+    assert not any("pilot.yaml" in c for c in _run(checkout, "study"))
+
+
+def test_the_study_stops_if_the_student_learned_nothing(checkout):
+    out = subprocess.run(["bash", "infra/steps/study.sh"], cwd=checkout, env={**os.environ, "GATE": "3"},
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 3
+    assert _served((checkout / "calls.txt").read_text().splitlines())[-1] == "checkpoints/pilot_sft/final"
+
+
+UV = """#!/bin/bash
+echo "sync ${*: -1}" >> calls.txt
+[ "${*: -1}" != "${SYNC_FAILS:-}" ]
+"""
+
+
+def _run_pod(checkout, tmp_path, **env):
+    """infra/runpod/run.sh with recorders for uv, the installers and the step."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/uv").write_text(UV)
+    (tmp_path / "bin/uv").chmod(0o755)
+    for path, text in (("setup_gpu.sh", "echo install >> calls.txt"), ("setup_sim.sh", "true"),
+                       ("steps/study.sh", "echo step >> calls.txt; sleep ${STEP_SECONDS:-0}; exit ${STEP_CODE:-0}")):
+        (checkout / "infra" / path).write_text(text + "\n")
+    out = subprocess.run(["bash", "infra/runpod/run.sh"], cwd=checkout, capture_output=True, text=True, timeout=60, env={
+        **os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "STEP": "study",
+        "MAX_HOURS": "1", "WORKSPACE": str(tmp_path / "ws"), **env})
+    return out.returncode, (checkout / "calls.txt").read_text().splitlines()
+
+
+def test_the_pod_saves_whatever_happens(checkout, tmp_path):
+    saved = ["sync check", "sync down", "install", "step", "sync up"]
+    assert _run_pod(checkout, tmp_path, STEP_CODE="3") == (3, saved)
+
+
+def test_the_pod_stops_the_step_at_the_cap_and_saves(checkout, tmp_path):
+    code, calls = _run_pod(checkout, tmp_path, STEP_SECONDS="50", MAX_HOURS="0.001")  # 3.6 seconds
+    assert code == 124 and calls[-1] == "sync up"
+
+
+def test_a_bad_token_ends_the_pod_before_the_installs(checkout, tmp_path):
+    assert _run_pod(checkout, tmp_path, SYNC_FAILS="check") == (1, ["sync check"])
+
+
+def test_the_pod_can_never_restart_or_name_a_token():
+    pod = json.loads((REPO / "infra/runpod/pod.json").read_text())
+    assert pod["restarts"] == {"policy": "NEVER"}
+    assert pod["env"]["HF_TOKEN"].startswith("{{ RUNPOD_SECRET_")

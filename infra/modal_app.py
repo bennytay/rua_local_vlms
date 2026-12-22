@@ -58,7 +58,6 @@ image = (
     .env({"NVIDIA_DRIVER_CAPABILITIES": "all", "HF_HOME": "/root/.cache/huggingface", "UV_LINK_MODE": "copy"})
     # Environments first (slow, rarely change): pyproject + setup scripts only.
     .add_local_file(REPO / "pyproject.toml", f"{ROOT}/pyproject.toml", copy=True)
-    .add_local_file(REPO / "README.md", f"{ROOT}/README.md", copy=True)
     .add_local_file(REPO / "infra/setup_gpu.sh", f"{ROOT}/infra/setup_gpu.sh", copy=True)
     .add_local_file(REPO / "infra/setup_sim.sh", f"{ROOT}/infra/setup_sim.sh", copy=True)
     .run_commands(f"cd {ROOT} && RUA_DEPS_ONLY=1 bash infra/setup_gpu.sh", f"cd {ROOT} && bash infra/setup_sim.sh")

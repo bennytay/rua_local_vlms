@@ -1,0 +1,17 @@
+{
+  "name": "rua-study",
+  "cloud": "COMMUNITY",
+  "gpu": {"id": "NVIDIA A100-SXM4-80GB", "count": 1, "minCudaVersion": "13.2", "minRamPerGpu": 60, "minVcpuCountPerGpu": 12},
+  "image": "nvidia/cuda:12.8.1-cudnn-devel-ubuntu22.04",
+  "disk": 30,
+  "mounts": {"persistent": {"size": 200, "path": "/workspace"}},
+  "restarts": {"policy": "NEVER"},
+  "env": {
+    "STEP": "study",
+    "MAX_HOURS": "14.5",
+    "HF_TOKEN": "{{ RUNPOD_SECRET_hf_write_token }}",
+    "NVIDIA_DRIVER_CAPABILITIES": "all"
+  },
+  "entrypoint": ["/bin/bash", "-c"],
+  "cmd": ["set -e; apt-get update -qq; apt-get install -y -qq git curl ca-certificates build-essential libegl1 libgl1 libglvnd0 libosmesa6 libglib2.0-0 >/dev/null; cd /workspace; [ -d rua ] || git clone -q https://github.com/bennytay/rua_local_vlms.git rua; cd rua; git pull -q --ff-only; exec bash infra/runpod/run.sh"]
+}

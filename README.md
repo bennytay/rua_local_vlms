@@ -33,6 +33,8 @@ Every step is one script in `infra/steps/`, and running it again carries on from
 |---|---|---|
 | `preflight` | installs, a scripted LIBERO episode, all downloads | none |
 | `run_through` | every step below on one task with tiny counts, then a cost estimate from measured speeds | A100 80GB |
+| `study` | everything up to the SFT result, in one go: `pilot`, `teacher`, `sft`, `eval` | A100 80GB |
+| `pilot` | trains the 2B on the first 100 teacher runs and tests it 50 times; stops the study if it solves 5% or less | A100 80GB |
 | `teacher` | the 27B's training runs and its test | A100 80GB |
 | `sft` | builds the samples, trains | A100 80GB |
 | `eval` | tests the 2B models, prints the report | 24 GB |
@@ -40,9 +42,9 @@ Every step is one script in `infra/steps/`, and running it again carries on from
 
 Two ways to run them, both with a hard limit on time:
 
-* **RunPod** (cheaper): start a pod, clone this repo, then
-  `STEP=run_through MAX_MINUTES=180 HF_REPO=<you>/<private dataset> bash infra/runpod/run.sh`. It installs,
-  fetches inputs, runs the step, saves the outputs and stops the pod.
+* **RunPod** (cheaper): create the pod in `infra/runpod/pod.json`, adding a `stopAt` time. It checks the
+  Hugging Face token, installs, runs `study`, saves results to a private dataset on that account as it
+  goes, and stops itself. `infra/runpod/run.sh` explains the settings and the limits on spending.
 * **Modal**: `modal run infra/modal_app.py::run_through` prints the machine, price and cap, and starts
   nothing without `--confirm`.
 
@@ -50,7 +52,8 @@ SAM 3's weights are gated: ask for access at
 [huggingface.co/facebook/sam3](https://huggingface.co/facebook/sam3) and set `HF_TOKEN`.
 
 `rua cost project` prints the estimate. At the speeds of the one-task trial (2026-12-22): about $27 to the
-SFT result on Modal or $10 on RunPod's community cloud, and very roughly $45 or $17 more for Semi-OPD.
+SFT result on Modal, or $18 (12.5 hours) for `study` on one community A100 on RunPod, installs and pilot
+included. If the pilot fails, that stops at about $4. Semi-OPD: very roughly $45 more, or $25 on RunPod.
 
 ## The code
 
@@ -68,7 +71,8 @@ rua_vlm/
   costs.py       measured speeds -> hours and dollars
   checks.py      assumptions to verify before a long run
   cli.py         the `rua` command
-configs/         study.yaml (RunPod prices), modal.yaml, smoke.yaml (the run-through)
+configs/         study.yaml (RunPod prices), modal.yaml, smoke.yaml (the run-through),
+                 pilot.yaml
 ```
 
 Things worth knowing:

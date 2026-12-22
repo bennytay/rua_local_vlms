@@ -41,4 +41,5 @@ eval:
 prices:                     # RunPod community cloud, checked 2026-12-22; refresh before renting
   provider: runpod
   gpu_per_hour: 1.39
-  sim_per_hour: 0.34
+  sim_machine: the same A100   # one pod for everything: 4090s ($0.34) were out of stock, and one setup is simpler
+  sim_per_hour: 1.39

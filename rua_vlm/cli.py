@@ -77,6 +77,16 @@ def cmd_report(args, cfg: StudyConfig) -> None:
     print(report(cfg.eval.output, student=args.student))
 
 
+def cmd_gate(args, cfg: StudyConfig) -> None:
+    from .eval.report import BARELY_WORKS, tally
+
+    t = tally(Path(cfg.eval.output) / args.student / "black")
+    ok = t.n > 0 and t.rate > BARELY_WORKS
+    print(f"{args.student} solved {t.successes} of {t.n}: " +
+          ("worth going on" if ok else f"not above {BARELY_WORKS:.0%}, so stop here"))
+    raise SystemExit(0 if ok else 3)
+
+
 # --- data ------------------------------------------------------------------------------------------
 
 def cmd_samples(args, cfg: StudyConfig) -> None:
@@ -189,6 +199,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = command("report", cmd_report, "results tables")
     s.add_argument("--student", default="sft", help="the label to compare with the teacher")
+    s = command("gate", cmd_gate, "exit code 3 if the student barely solves anything")
+    s.add_argument("--student", default="sft")
     command("samples", cmd_samples, "SFT samples from the teacher's runs")
     s = command("lengths", cmd_lengths, "prompt and reply lengths")
     s.add_argument("--episodes", help="default: the teacher's runs")

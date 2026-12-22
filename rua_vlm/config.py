@@ -114,8 +114,8 @@ class PricesConfig:
     provider: str = "runpod"
     gpu_machine: str = "A100 SXM 80GB"
     gpu_per_hour: float = 1.39
-    sim_machine: str = "RTX 4090 24GB"
-    sim_per_hour: float = 0.34
+    sim_machine: str = "the same A100"
+    sim_per_hour: float = 1.39
     setup_hours: float = 0.5
 
 
