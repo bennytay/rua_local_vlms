@@ -3,6 +3,7 @@
     python infra/runpod/sync.py check   # can the token read SAM 3 and write the results repo?
     python infra/runpod/sync.py up      # results -> repo; unchanged files are not sent again
     python infra/runpod/sync.py down    # repo -> the same paths here
+    python infra/runpod/sync.py weights # both models -> the Hugging Face cache
 
 The repo is HF_REPO, or <the token's account>/rua-local-vlms-runs. A step's resumable training state
 (checkpoints/*/last) is not saved: it is several times the size of the model.
@@ -39,6 +40,9 @@ def main(action: str) -> None:
                               allow_patterns=patterns)
     elif action == "down":
         snapshot_download(repo, repo_type="dataset", local_dir=".", allow_patterns=[f"{d}/{p}" for d, ps in KEEP.items() for p in ps])
+    elif action == "weights":
+        for model in ("Qwen/Qwen3.5-2B", "Haodong082399/Fast-RUA-27B-RL"):
+            snapshot_download(model)
     else:
         raise SystemExit(__doc__)
     print(f"results repo: {action} ok")

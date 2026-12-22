@@ -46,10 +46,13 @@ CAN_SAVE=1
 
 echo "=== installs"
 [ -f logs/installed ] || {
+  "${SYNC[@]}" weights > logs/download.log 2>&1 & WEIGHTS=$!   # 57 GB; the installs take about as long
   bash infra/setup_gpu.sh
+  echo "=== simulator"
   bash infra/setup_sim.sh
+  wait $WEIGHTS || { tail -5 logs/download.log >&2; exit 1; }
   touch logs/installed
-}
+} 2>&1 | tee -a logs/installs.log   # saved with the results, as the pod's own log can be lost when it stops
 
 while sleep "$SAVE_EVERY" >/dev/null 2>&1; do "${SYNC[@]}" up || echo "saving failed; trying again later"; done & SAVER=$!
 LEFT=$(( $(awk "BEGIN {printf \"%d\", $MAX_HOURS * 3600}") - ($(date +%s) - START) ))
