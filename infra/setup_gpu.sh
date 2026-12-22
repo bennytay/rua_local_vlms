@@ -1,20 +1,29 @@
 #!/usr/bin/env bash
-# GPU venv for training, teacher scoring and serving (one per machine; SGLang pins its own torch).
-#   bash infra/setup_gpu.sh            # training + scoring client
-#   SGLANG=1 bash infra/setup_gpu.sh   # also SGLang, to serve the student or Neso-27B
-# RUA_DEPS_ONLY=1 installs dependencies but not this package (the Modal image adds the code later,
-# on PYTHONPATH, so a code change doesn't rebuild the image).
+# Three Python environments for a GPU machine, because their torch versions clash:
+#   .venv          this package: playing, training, scoring
+#   .venv-sglang   SGLang, which serves the teacher or the student
+#   .venv-sam3     Fast-RUA's SAM 3 service, on the versions its authors ran
+# RUA_DEPS_ONLY=1 leaves this package out (the Modal image adds the code last, on PYTHONPATH, so a code
+# change doesn't rebuild the image). ONLY=.venv installs just that one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+SAM3_COMMIT=8a0d491a3db545df8ef4a72893a01dbb5de8a33d   # github.com/facebookresearch/sam3 main, 2026-12-18
 command -v uv >/dev/null || pip install -q uv
-uv venv -q --allow-existing -p 3.12 .venv
-if [ "${RUA_DEPS_ONLY:-0}" = 1 ]; then
-  uv pip install -q --python .venv/bin/python -r pyproject.toml --extra train --extra dev huggingface_hub
-else
-  uv pip install -q --python .venv/bin/python -e ".[train,dev]" huggingface_hub
+wanted() { [ -z "${ONLY:-}" ] || [ "$ONLY" = "$1" ]; }
+venv() { uv venv -q --allow-existing -p "$2" "$1"; }
+install() { local env=$1; shift; uv pip install -q --python "$env/bin/python" "$@"; }
+
+if wanted .venv; then
+  venv .venv 3.12
+  if [ "${RUA_DEPS_ONLY:-0}" = 1 ]; then install .venv -r pyproject.toml --extra train --extra dev
+  else install .venv -e ".[train,dev]"; fi
 fi
-if [ "${SGLANG:-0}" = 1 ]; then
-  uv venv -q --allow-existing -p 3.12 .venv-sglang
-  uv pip install -q --python .venv-sglang/bin/python "sglang[all]>=0.5"
+if wanted .venv-sglang; then
+  venv .venv-sglang 3.12
+  install .venv-sglang "sglang[all]>=0.5"
 fi
-.venv/bin/python -c "import torch; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())"
+if wanted .venv-sam3; then
+  venv .venv-sam3 3.12
+  install .venv-sam3 torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cu126
+  install .venv-sam3 "setuptools<81" pillow einops pycocotools psutil "sam3 @ git+https://github.com/facebookresearch/sam3.git@$SAM3_COMMIT"
+fi

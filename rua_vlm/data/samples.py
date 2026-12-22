@@ -1,34 +1,40 @@
-"""Training samples: one assistant turn with the prompt the student would have seen for it.
+"""Training samples: one reply with the prompt it answered.
 
-| builder          | target                              | used by               |
-|------------------|-------------------------------------|-----------------------|
-| `sft_samples`    | the episode's own assistant turn    | SFT on Neso-18K       |
-| `rollout_samples`| the student's sampled text, verbatim | Semi-OPD (teacher-scored) |
+| builder          | which turns                                         | used by  |
+|------------------|-----------------------------------------------------|----------|
+| `sft_samples`    | the teacher's clean turns in runs that succeeded    | SFT      |
+| `rollout_samples`| every turn of the student's practice runs           | Semi-OPD |
 
-Prompts come from `ContextBuilder`, so they match rollouts token for token. Each sample carries
-only the images its prompt uses, renumbered from 0.
+Both take the prompt and the reply verbatim from the episode, so training sees exactly the text and
+images that were played. A sample carries only the images of its own prompt.
 """
 
 from __future__ import annotations
 
-import copy
+import ast
+import json
+import os
 import random
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from ..chat import Message
-from ..context import ContextBuilder
-from ..episodes import Episode
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from ..episodes import Episode, Turn, shard_paths
+from ..render import EOS
 
 
 @dataclass
 class Sample:
     episode_id: str
-    turn: int  # index of the target in the episode body
-    prompt: list[Message]
+    turn: int
+    prompt: str
     images: list[bytes]
-    target: Message | None = None  # rendered by the chat template
-    target_text: str | None = None  # used verbatim (sampled completions)
+    target: str  # the reply, with its end-of-turn token
     meta: dict = field(default_factory=dict)
     # Teacher scores for the target tokens (Semi-OPD), from rua_vlm.train.teacher:
     # target_ids [T], topk_ids [T, k], topk_logps [T, k], token_logps [T]
@@ -39,99 +45,54 @@ class Sample:
         return f"{self.episode_id}#{self.turn}"
 
 
-def compact_images(prompt: list[Message], images: list[bytes]) -> tuple[list[Message], list[bytes]]:
-    """Keep only the images the prompt uses, renumbered in order."""
-    mapping: dict[int, int] = {}
-    kept: list[bytes] = []
-    out = []
-    for m in prompt:
-        content = m.get("content")
-        if isinstance(content, list) and any(p.get("type") == "image" for p in content):
-            m = copy.copy(m)
-            parts = []
-            for p in content:
-                if p.get("type") == "image":
-                    if p["index"] not in mapping:
-                        mapping[p["index"]] = len(kept)
-                        kept.append(images[p["index"]])
-                    p = {"type": "image", "index": mapping[p["index"]]}
-                parts.append(p)
-            m["content"] = parts
-        out.append(m)
-    return out, kept
+def why_not_clean(turn: Turn) -> str | None:
+    """Why a turn should not be imitated, or None. The same rules Fast-RUA used for its own SFT data."""
+    if turn.finish_reason == "length":
+        return "reply cut off"
+    if turn.code is None:
+        return "not exactly one python call"
+    if turn.error:
+        return "script failed"
+    try:
+        ast.parse(turn.code)
+    except (SyntaxError, ValueError):
+        return "script does not parse"
+    return None
 
 
-def _pick_turns(indices: list[int], k: int, rng: random.Random) -> list[int]:
-    if k <= 0 or k >= len(indices):
-        return indices
-    return sorted(rng.sample(indices, k))
+def sft_samples(episode: Episode, dropped: Counter | None = None) -> Iterator[Sample]:
+    dropped = Counter() if dropped is None else dropped
+    if not episode.success:
+        dropped["episode failed"] += len(episode.turns)
+        return
+    for i, turn in enumerate(episode.turns):
+        reason = why_not_clean(turn)
+        if reason:
+            dropped[reason] += 1
+        else:
+            yield _sample(episode, i)
 
 
-def _strip_private(message: Message) -> Message:
-    return {k: v for k, v in message.items() if k != "raw"}
+def rollout_samples(episode: Episode) -> Iterator[Sample]:
+    """Every turn, good or bad: the teacher's scores say what it would rather have written."""
+    for i, turn in enumerate(episode.turns):
+        if turn.finish_reason != "length" and turn.reply:
+            yield _sample(episode, i)
 
 
-def sft_samples(episode: Episode, builder: ContextBuilder, *, turns_per_episode: int = 0,
-                rng: random.Random | None = None) -> list[Sample]:
-    rng = rng or random.Random(0)
-    body = episode.messages
-    turns = [i for i, m in enumerate(body) if m.get("role") == "assistant"]
-    out = []
-    for i in _pick_turns(turns, turns_per_episode, rng):
-        prompt, images = compact_images(builder.build(episode.instruction, body[:i]), episode.images)
-        out.append(Sample(episode.id, i, prompt, images, target=_strip_private(body[i]),
-                          meta={"source": episode.meta.get("source")}))
-    return out
-
-
-def rollout_samples(episode: Episode, builder: ContextBuilder) -> list[Sample]:
-    """Semi-OPD: every turn the student sampled, with its exact text as the target."""
-    body = episode.messages
-    out = []
-    for i, m in enumerate(body):
-        if m.get("role") != "assistant" or not m.get("raw"):
-            continue
-        prompt, images = compact_images(builder.build(episode.instruction, body[:i]), episode.images)
-        out.append(Sample(episode.id, i, prompt, images, target_text=m["raw"],
-                          meta={"source": "rollout", "success": episode.success}))
-    return out
-
-
-def dataset_rollout_samples(episode: Episode, builder: ContextBuilder, renderer, tools: list[dict] | None) -> list[Sample]:
-    """Like `rollout_samples`, for dataset episodes (Neso-18K), whose turns have no sampled `raw` text:
-    the target is the assistant turn rendered by the student template (what SFT trains toward).
-    Step 0 scores these to time the teacher on turns of realistic length."""
-    body = episode.messages
-    out = []
-    for i, m in enumerate(body):
-        if m.get("role") != "assistant":
-            continue
-        prompt, images = compact_images(builder.build(episode.instruction, body[:i]), episode.images)
-        _, target_text = renderer.split_target(prompt, m, tools)
-        out.append(Sample(episode.id, i, prompt, images, target_text=target_text,
-                          meta={"source": "dataset", "success": episode.success}))
-    return out
-
-
-def iter_samples(episodes: Iterable[Episode], fn, **kwargs) -> Iterator[Sample]:
-    for e in episodes:
-        yield from fn(e, **kwargs)
+def _sample(episode: Episode, i: int) -> Sample:
+    turn = episode.turns[i]
+    return Sample(episode.id, i, turn.prompt, episode.turn_images(turn), turn.reply.removesuffix(EOS) + EOS,
+                  meta={"success": episode.success})
 
 
 # --- sample shards -------------------------------------------------------------------------
-# Built once per dataset (`rua samples build`) so training streams small rows instead of
-# re-reading 45 GB of episodes. Rows are shuffled across the whole dataset before writing.
+# Built once per dataset so training streams small shuffled rows instead of whole episodes.
 
-def write_samples(samples: Iterable[Sample], directory: str, *, shard_size: int = 2000,
-                  seed: int | None = 0, buckets: int = 16, prefix: str = "samples") -> int:
+def write_samples(samples: Iterable[Sample], directory: str, *, shard_size: int = 500,
+                  seed: int | None = 0, buckets: int = 8, prefix: str = "samples") -> int:
     """Stream samples into shards. With a seed, rows go to random buckets (a streaming shuffle):
     neighbouring turns of one episode end up in different shards, and readers add a buffer."""
-    import os
-    from pathlib import Path
-
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
     out = Path(directory)
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
@@ -160,10 +121,8 @@ def write_samples(samples: Iterable[Sample], directory: str, *, shard_size: int 
 
 
 def _schema():
-    import pyarrow as pa
-
     return pa.schema([("key", pa.string()), ("episode_id", pa.string()), ("turn", pa.int32()),
-                      ("prompt", pa.string()), ("target", pa.string()), ("target_text", pa.string()),
+                      ("prompt", pa.string()), ("target", pa.string()),
                       ("images", pa.list_(pa.binary())), ("meta", pa.string()),
                       ("teacher_k", pa.int32()), ("target_ids", pa.list_(pa.int32())),
                       ("topk_ids", pa.list_(pa.int32())), ("topk_logps", pa.list_(pa.float32())),
@@ -174,16 +133,10 @@ SAMPLE_SCHEMA = _schema()
 
 
 def _row(s: Sample) -> dict:
-    import json
-
-    import numpy as np
-
     t = s.teacher or {}
     return {
         "key": s.key, "episode_id": s.episode_id, "turn": s.turn,
-        "prompt": json.dumps(s.prompt, ensure_ascii=False),
-        "target": json.dumps(s.target, ensure_ascii=False) if s.target is not None else None,
-        "target_text": s.target_text, "images": s.images, "meta": json.dumps(s.meta),
+        "prompt": s.prompt, "target": s.target, "images": s.images, "meta": json.dumps(s.meta),
         "teacher_k": int(np.shape(t["topk_ids"])[1]) if t else None,
         **{k: (np.asarray(t[k]).reshape(-1).tolist() if t else None)
            for k in ("target_ids", "topk_ids", "topk_logps", "token_logps")},
@@ -191,8 +144,6 @@ def _row(s: Sample) -> dict:
 
 
 def _teacher(row: dict) -> dict | None:
-    import numpy as np
-
     if not row.get("teacher_k"):
         return None
     k = row["teacher_k"]
@@ -203,12 +154,6 @@ def _teacher(row: dict) -> dict | None:
 
 
 def read_samples(path: str, *, shuffle_buffer: int = 0, seed: int = 0, shards: list[str] | None = None) -> Iterator[Sample]:
-    import json
-
-    import pyarrow.parquet as pq
-
-    from ..episodes import shard_paths
-
     files = shards if shards is not None else shard_paths(path)
     rng = random.Random(seed)
     files = list(files)
@@ -218,10 +163,8 @@ def read_samples(path: str, *, shuffle_buffer: int = 0, seed: int = 0, shards: l
     for file in files:
         for batch in pq.ParquetFile(file).iter_batches(batch_size=64):
             for row in batch.to_pylist():
-                s = Sample(row["episode_id"], row["turn"], json.loads(row["prompt"]), row["images"] or [],
-                           target=json.loads(row["target"]) if row["target"] else None,
-                           target_text=row["target_text"], meta=json.loads(row["meta"] or "{}"),
-                           teacher=_teacher(row))
+                s = Sample(row["episode_id"], row["turn"], row["prompt"], row["images"] or [], row["target"],
+                           json.loads(row["meta"]), _teacher(row))
                 if not shuffle_buffer:
                     yield s
                     continue
@@ -233,8 +176,4 @@ def read_samples(path: str, *, shuffle_buffer: int = 0, seed: int = 0, shards: l
 
 
 def count_samples(path: str | list[str]) -> int:
-    import pyarrow.parquet as pq
-
-    from ..episodes import shard_paths
-
     return sum(pq.ParquetFile(f).metadata.num_rows for f in shard_paths(path))

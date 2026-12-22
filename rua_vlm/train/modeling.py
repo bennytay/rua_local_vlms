@@ -47,18 +47,3 @@ def freeze_vision(model) -> int:
 
 def count_trainable(model) -> int:
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
-
-
-def apply_lora(model, rank: int, alpha: int):
-    """LoRA on the language model's attention and MLP projections (vision tower untouched)."""
-    from peft import LoraConfig, get_peft_model
-
-    targets = r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"
-    model = get_peft_model(model, LoraConfig(r=rank, lora_alpha=alpha, lora_dropout=0.0, target_modules=targets))
-    model.print_trainable_parameters()
-    return model
-
-
-def mergeable(model):
-    """The model to save: LoRA adapters merged in, so every downstream tool loads a plain checkpoint."""
-    return model.merge_and_unload() if hasattr(model, "merge_and_unload") else model

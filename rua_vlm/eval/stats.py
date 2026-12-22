@@ -1,76 +1,71 @@
-"""Success rates with 95% bootstrap intervals, grouped any way the tables need."""
+"""Success rates and script errors, with 95% intervals."""
 
 from __future__ import annotations
 
-import random
-import statistics
-from collections import defaultdict
-from collections.abc import Iterable
+import math
+from collections import Counter
+from dataclasses import dataclass, field
+
+from ..episodes import Episode
 
 
-def bootstrap_ci(values: list[float], *, n: int = 2000, alpha: float = 0.05, seed: int = 0) -> tuple[float, float]:
-    if not values:
-        return (float("nan"), float("nan"))
-    rng = random.Random(seed)
-    k = len(values)
-    means = sorted(sum(values[rng.randrange(k)] for _ in range(k)) / k for _ in range(n))
-    return means[int(alpha / 2 * n)], means[min(n - 1, int((1 - alpha / 2) * n))]
+def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% interval for a rate; sensible at 0% and 100%, where the untrained 2B and the 27B may land."""
+    if n == 0:
+        return (0.0, 1.0)
+    p = successes / n
+    centre, spread = p + z * z / (2 * n), z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return max(0.0, (centre - spread) / (1 + z * z / n)), min(1.0, (centre + spread) / (1 + z * z / n))
 
 
-def clustered_bootstrap_ci(groups: dict[str, list[float]], *, n: int = 2000, seed: int = 0) -> tuple[float, float]:
-    """Resample whole groups (e.g. seeds or tasks), for intervals that respect correlation."""
-    keys = list(groups)
-    if not keys:
-        return (float("nan"), float("nan"))
-    rng = random.Random(seed)
-    means = []
-    for _ in range(n):
-        pick = [groups[keys[rng.randrange(len(keys))]] for _ in keys]
-        flat = [v for g in pick for v in g]
-        means.append(sum(flat) / len(flat))
-    means.sort()
-    return means[int(0.025 * n)], means[min(n - 1, int(0.975 * n))]
+def paired_difference(a: dict[str, bool], b: dict[str, bool], z: float = 1.96) -> tuple[float, float, float]:
+    """(a - b, low, high) in success rate over the episodes both played. Every model gets the same
+    starts, so pairing them gives a tighter interval than comparing two separate rates."""
+    shared = sorted(a.keys() & b.keys())
+    if not shared:
+        raise ValueError("the two runs share no episodes")
+    diffs = [int(a[k]) - int(b[k]) for k in shared]
+    n = len(diffs)
+    mean = sum(diffs) / n
+    variance = sum((d - mean) ** 2 for d in diffs) / max(1, n - 1)
+    spread = z * math.sqrt(variance / n)
+    return mean, mean - spread, mean + spread
 
 
-def summarize(metas: Iterable[dict], by: tuple[str, ...] = ("benchmark",)) -> list[dict]:
-    """One row per group: n, success rate and CI, turns/actions/time per episode, tokens per turn."""
-    groups: dict[tuple, list[dict]] = defaultdict(list)
-    for m in metas:
-        spec = m.get("spec", {})
-        key = tuple(m.get(k, spec.get(k)) for k in by)
-        groups[key].append(m)
-    rows = []
-    for key, items in sorted(groups.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
-        wins = [1.0 if m.get("success") else 0.0 for m in items]
-        lo, hi = bootstrap_ci(wins)
-        turns = [t for m in items for t in m.get("turns", [])]
-        completion = [t["completion_tokens"] for t in turns if t.get("completion_tokens") is not None]
-        latency = [t["latency_s"] for t in turns if t.get("latency_s") is not None]
-        rows.append({
-            **dict(zip(by, key)),
-            "n": len(items),
-            "success": sum(wins) / len(wins),
-            "ci_low": lo,
-            "ci_high": hi,
-            "actions_mean": statistics.fmean(m.get("num_actions", 0) for m in items),
-            "turns_mean": statistics.fmean(m.get("num_turns", 0) for m in items),
-            "completion_tokens_mean": statistics.fmean(completion) if completion else None,
-            "latency_s_median": statistics.median(latency) if latency else None,
-            "errors": sum(1 for t in turns if t.get("errors")),
-        })
-    return rows
+@dataclass
+class Tally:
+    """One model on one set of episodes."""
 
+    outcomes: dict[str, bool] = field(default_factory=dict)
+    by_task: dict[int, list[bool]] = field(default_factory=dict)
+    ends: Counter = field(default_factory=Counter)
+    scripts: int = 0
+    script_errors: int = 0
+    no_script: int = 0  # replies without a runnable script
+    turns: int = 0
+    reply_tokens: int = 0
 
-def markdown_table(rows: list[dict], columns: list[str] | None = None) -> str:
-    if not rows:
-        return "(no episodes)"
-    columns = columns or list(rows[0])
+    def add(self, episode: Episode) -> None:
+        self.outcomes[episode.id] = episode.success
+        self.by_task.setdefault(episode.meta["spec"]["task"], []).append(episode.success)
+        self.ends["success" if episode.success else episode.meta["end"]] += 1
+        self.turns += len(episode.turns)
+        for turn in episode.turns:
+            self.reply_tokens += turn.completion_tokens or 0
+            if turn.code is not None:
+                self.scripts += 1
+                self.script_errors += turn.error is not None
+            elif turn.calls != ["finish"]:
+                self.no_script += 1
 
-    def fmt(v):
-        if isinstance(v, float):
-            return f"{100 * v:.1f}%" if 0 <= v <= 1 else f"{v:.2f}"
-        return "" if v is None else str(v)
+    @property
+    def n(self) -> int:
+        return len(self.outcomes)
 
-    lines = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
-    lines += ["| " + " | ".join(fmt(r.get(c)) for c in columns) + " |" for r in rows]
-    return "\n".join(lines)
+    @property
+    def successes(self) -> int:
+        return sum(self.outcomes.values())
+
+    @property
+    def rate(self) -> float:
+        return self.successes / self.n if self.n else 0.0

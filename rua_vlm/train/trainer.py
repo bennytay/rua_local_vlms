@@ -119,13 +119,9 @@ class Trainer:
         self._drop_last()
 
     def save(self, path: Path) -> None:
-        from .modeling import mergeable
-
         path.mkdir(parents=True, exist_ok=True)
         model = self.model
         if path.name == "final":
-            if hasattr(model, "merge_and_unload"):
-                model = mergeable(model)
             # Serving, MLX conversion and the next round all load bf16: half the bytes to store and move.
             # (Resumable fp32 state lives in last/, which is deleted once training finishes.)
             model = model.to(torch.bfloat16)

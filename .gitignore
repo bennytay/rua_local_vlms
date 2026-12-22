@@ -21,5 +21,4 @@ __pycache__/
 .DS_Store
 .env
 /logs/
-third_party/neso/
-third_party/LIBERO*/
+/third_party/

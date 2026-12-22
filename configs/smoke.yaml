@@ -1,18 +1,11 @@
-# Tiny settings for dry runs on the mock world or a single GPU (no spend beyond minutes).
+# The one-task run-through: every step end to end on task 0, with tiny counts, before the real run.
 inherit: study.yaml
-sim:
-  workers: 2
-  max_turns: 40
-sft:
-  turns_per_episode: 2
-  batch_size: 2
-  grad_accum: 1
+collect: {per_task: 12, output: data/smoke_teacher_runs}
+sft: {epochs: 2, output: checkpoints/smoke_sft, samples: data/smoke_sft_samples}
 distill:
-  rounds: 1
-  episodes_per_round: 20
-  epochs_per_round: 1
-  batch_size: 2
-  grad_accum: 1
-eval:
-  episodes_per_task: 2
-  env_seeds: [0]
+  per_task: 6
+  epochs: 1
+  practice: data/smoke_practice_runs
+  scored: data/smoke_scored_samples
+  output: checkpoints/smoke_semi_opd
+eval: {per_task: 6, held_out_colour_per_task: 2, output: runs/smoke_eval}

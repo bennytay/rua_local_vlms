@@ -1,92 +1,126 @@
-"""GPU-hour and dollar projection for the whole study, from measured throughput.
+"""Hours and dollars for the whole study, from the speeds measured in the one-task run-through.
 
-Step 0 (infra/steps/cost_test.sh) writes measurements.json; `rua cost project` turns it into a
-per-step table with the study config's prices. Until step 0 has run, the defaults below are the
-plan's estimates, and the table says so.
+`rua cost measure` reads the run-through's outputs and writes the speeds; `rua cost project` turns
+them into a table with the config's prices. Before that the speeds below are guesses, and it says so.
 """
 
 from __future__ import annotations
 
 import json
+import statistics
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .config import StudyConfig
+from .data.samples import count_samples
+from .episodes import read_metas
+from .tasks import NUM_TASKS
 
 
 @dataclass
-class Throughput:
-    measured: bool = False
-    # Simulator throughput, measured with `measured_workers` processes; scaled linearly to the sim
-    # machine's core count (LIBERO stepping and rendering are CPU-bound; the 2B student is not).
-    rollout_episodes_per_hour: float = 150.0
-    eval_episodes_per_hour: float = 150.0
-    measured_workers: int = 8
-    teacher_scored_turns_per_hour: float = 6000.0  # A100, prefill only, radix-cached prefixes
-    sft_samples_per_hour: float = 9000.0  # A100, 2B full fine-tune, ~1.5K tokens per sample
-    distill_samples_per_hour: float = 8000.0
-    scoring_concurrency: int | None = None  # the scoring concurrency that gave teacher_scored_turns_per_hour
-    turns_per_episode: float = 40.0
-    neso18k_episodes: int = 18249
+class Speeds:
+    teacher_episodes_per_hour: float = 60.0
+    student_episodes_per_hour: float = 100.0
+    sft_samples_per_hour: float = 4000.0
+    scored_turns_per_hour: float = 1500.0
+    distill_samples_per_hour: float = 4000.0
+    clean_turns_per_teacher_run: float = 7.0
+    turns_per_practice_run: float = 10.0
 
     @classmethod
-    def load(cls, path: str | Path | None) -> Throughput:
+    def load(cls, path: str | Path | None) -> tuple[Speeds, list[str]]:
+        """(speeds, names of those that were measured)."""
         if path and Path(path).exists():
-            return cls(**{**json.loads(Path(path).read_text()), "measured": True})
-        return cls()
+            data = json.loads(Path(path).read_text())
+            return cls(**data), list(data)
+        return cls(), []
 
 
 @dataclass
 class Line:
     step: str
-    gpu: str
+    machine: str
     hours: float
     dollars: float
 
 
-def project(cfg: StudyConfig, tp: Throughput, *, seeds: int = 3, models_evaluated: int | None = None) -> list[Line]:
-    """Per-step hours and dollars, following the step scripts (lockstep seeds, few machine starts)."""
+def project(cfg: StudyConfig, s: Speeds) -> tuple[list[Line], list[Line]]:
+    """(steps up to the SFT result, the optional Semi-OPD round)."""
     p = cfg.prices
-    GPU, SIM, CPU = p.gpu_machine, p.sim_machine, p.cpu_machine
-    scale = p.sim_cores / tp.measured_workers
-    roll_rate, eval_rate = tp.rollout_episodes_per_hour * scale, tp.eval_episodes_per_hour * scale
-    lines: list[Line] = []
 
-    def add(step, machine, hours, rate, starts=1):
-        hours += starts * p.setup_hours
-        lines.append(Line(step, machine, hours, hours * rate))
+    def line(step: str, machine: str, hours: float, *, start: bool = True) -> Line:
+        hours += p.setup_hours if start else 0.0
+        return Line(step, machine, hours, hours * (p.gpu_per_hour if machine == "gpu" else p.sim_per_hour))
 
-    d = cfg.distill
-    add("0 cost test", GPU, 4.0, p.gpu_per_hour)
-    add("1a download + convert Neso-18K", CPU, 2.0, p.cpu_per_hour)
-    sft_samples = tp.neso18k_episodes * (cfg.sft.turns_per_episode or tp.turns_per_episode) * cfg.sft.epochs
-    add("1b SFT on Neso-18K", GPU, sft_samples / tp.sft_samples_per_hour, p.gpu_per_hour)
-    eval_eps = cfg.eval.episodes_per_task * 10 * 3 * len(cfg.eval.env_seeds)  # 3 benchmarks x ~500 x env seeds
-    add("2 eval SFT-only", SIM, eval_eps / eval_rate, p.sim_per_hour)
-    per_episode = min(d.turns_per_episode or tp.turns_per_episode, tp.turns_per_episode)
-    scored_turns = d.rounds * d.episodes_per_round * per_episode * d.success_fraction_cost()
-    trained = d.rounds * d.episodes_per_round * per_episode * d.success_fraction_cost() * d.epochs_per_round
-    add(f"3-4 Semi-OPD rollouts, {seeds} seeds x {d.rounds} rounds", SIM,
-        seeds * d.rounds * d.episodes_per_round / roll_rate, p.sim_per_hour, starts=d.rounds)
-    add(f"3-4 teacher scoring + training, {seeds} seeds x {d.rounds} rounds", GPU,
-        seeds * (scored_turns / tp.teacher_scored_turns_per_hour + trained / tp.distill_samples_per_hour),
-        p.gpu_per_hour, starts=d.rounds)
-    n_models = models_evaluated if models_evaluated is not None else seeds
-    add(f"5 eval Semi-OPD models x{n_models}", SIM, n_models * eval_eps / eval_rate, p.sim_per_hour)
-    return lines
+    runs = cfg.collect.per_task * NUM_TASKS
+    attempts = (cfg.eval.per_task + cfg.eval.held_out_colour_per_task) * NUM_TASKS
+    practice = cfg.distill.per_task * NUM_TASKS
+    turns = practice * s.turns_per_practice_run
+    sft = [
+        line(f"{runs} teacher runs", "gpu", runs / s.teacher_episodes_per_hour),
+        line(f"test the 27B ({attempts} attempts)", "gpu", attempts / s.teacher_episodes_per_hour, start=False),
+        line("SFT", "gpu", runs * s.clean_turns_per_teacher_run * cfg.sft.epochs / s.sft_samples_per_hour, start=False),
+        line(f"test the untrained and the SFT 2B ({2 * attempts} attempts)", "sim",
+             2 * attempts / s.student_episodes_per_hour),
+    ]
+    semi_opd = [
+        line(f"{practice} practice runs", "sim", practice / s.student_episodes_per_hour),
+        line("teacher scoring and training", "gpu",
+             turns / s.scored_turns_per_hour + turns * cfg.distill.epochs / s.distill_samples_per_hour),
+        line(f"test the Semi-OPD 2B ({attempts} attempts)", "sim", attempts / s.student_episodes_per_hour),
+    ]
+    return sft, semi_opd
 
 
-def render(lines: list[Line], tp: Throughput) -> str:
+def render(cfg: StudyConfig, speeds: Speeds, measured: list[str]) -> str:
     out = ["| step | machine | hours | cost |", "|---|---|---|---|"]
-    out += [f"| {ln.step} | {ln.gpu} | {ln.hours:.1f} | ${ln.dollars:.0f} |" for ln in lines]
-    total = sum(ln.dollars for ln in lines)
-    out.append(f"| **total** | | {sum(ln.hours for ln in lines):.1f} | **${total:.0f}** |")
-    note = "measured in step 0" if tp.measured else "ESTIMATES: step 0 has not been run yet"
-    out.append(f"\nThroughput: {note}.")
+    names = {"gpu": cfg.prices.gpu_machine, "sim": cfg.prices.sim_machine}
+    for title, lines in zip(("to the SFT result", "optional Semi-OPD round"), project(cfg, speeds)):
+        out += [f"| {ln.step} | {names[ln.machine]} | {ln.hours:.1f} | ${ln.dollars:.0f} |" for ln in lines]
+        out.append(f"| **{title}** | | **{sum(ln.hours for ln in lines):.1f}** | **${sum(ln.dollars for ln in lines):.0f}** |")
+    guessed = [k for k in asdict(speeds) if k not in measured]
+    out.append(f"\nPrices: {cfg.prices.provider}. " + ("All speeds were measured." if not guessed else
+                                                       f"GUESSED, not measured: {', '.join(guessed)}."))
     return "\n".join(out)
 
 
-def save_measurements(tp: Throughput, path: str | Path) -> None:
-    data = asdict(tp)
-    data.pop("measured")
-    Path(path).write_text(json.dumps(data, indent=2))
+def measure(cfg: StudyConfig) -> dict[str, float]:
+    """The speeds that can be read from the outputs of the steps run so far with this config."""
+    return dict(_measure(cfg))
+
+
+def _measure(cfg: StudyConfig) -> Iterator[tuple[str, float]]:
+    if metas := _metas(cfg.collect.output):
+        yield "teacher_episodes_per_hour", _episodes_per_hour(metas, cfg.play.workers)
+        if _has_shards(cfg.sft.samples):
+            yield "clean_turns_per_teacher_run", count_samples(cfg.sft.samples) / len(metas)
+    if metas := _metas(cfg.distill.practice):
+        yield "student_episodes_per_hour", _episodes_per_hour(metas, cfg.play.workers)
+    stats_file = Path(cfg.distill.scored) / "scoring_stats.json"
+    if stats_file.exists():
+        stats = json.loads(stats_file.read_text())
+        yield "scored_turns_per_hour", stats["turns"] * 3600 / stats["wall_s"]
+        yield "turns_per_practice_run", stats["turns"] / stats["episodes"]
+    for name, output in (("sft", cfg.sft.output), ("distill", cfg.distill.output)):
+        if rate := _samples_per_hour(Path(output) / "train_log.jsonl"):
+            yield f"{name}_samples_per_hour", rate
+
+
+def _has_shards(directory: str) -> bool:
+    return any(Path(directory).glob("*.parquet"))
+
+
+def _metas(directory: str) -> list[dict]:
+    return list(read_metas(directory)) if _has_shards(directory) else []
+
+
+def _episodes_per_hour(metas: list[dict], workers: int) -> float:
+    return workers * 3600 / statistics.fmean(m["seconds"] for m in metas)
+
+
+def _samples_per_hour(log: Path) -> float | None:
+    rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    if len(rows) < 2 or rows[-1]["time"] <= rows[0]["time"]:
+        return None
+    return (rows[-1]["samples_seen"] - rows[0]["samples_seen"]) * 3600 / (rows[-1]["time"] - rows[0]["time"])

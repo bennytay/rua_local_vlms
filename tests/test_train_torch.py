@@ -1,21 +1,28 @@
 import math
+import threading
+import time
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
 
-from rua_vlm.config import ContextConfig  # noqa: E402
-from rua_vlm.context import ContextBuilder  # noqa: E402
-from rua_vlm.data.samples import rollout_samples, sft_samples  # noqa: E402
-from rua_vlm.episodes import Episode  # noqa: E402
+from rua_vlm.data.samples import read_samples, rollout_samples, sft_samples, write_samples  # noqa: E402
+from rua_vlm.episodes import EpisodeWriter  # noqa: E402
 from rua_vlm.render import PromptRenderer  # noqa: E402
-from rua_vlm.tools import compact_tools  # noqa: E402
 from rua_vlm.train.collate import IGNORE, SampleEncoder, collate, target_ids, target_positions  # noqa: E402
 from rua_vlm.train.losses import forward_kl_topk, reverse_kl_sampled, topk_overlap  # noqa: E402
-from rua_vlm.train.teacher import HFScorer, SGLangScorer, qwen_image_tokens  # noqa: E402
+from rua_vlm.train.teacher import (  # noqa: E402
+    HFScorer,
+    Scored,
+    SGLangScorer,
+    qwen_image_tokens,
+    score_rollouts,
+    scoring_problem,
+)
 from rua_vlm.train.trainer import LoopConfig, Trainer, cosine_lr, sft_loss  # noqa: E402
-from tests.test_context import _body  # noqa: E402
+from tests.helpers import episode  # noqa: E402
 
 
 class ToyLM(torch.nn.Module):
@@ -38,28 +45,13 @@ class ToyLM(torch.nn.Module):
         torch.save(self.state_dict(), f"{path}/toy.pt")
 
 
-def _episode(raw=False):
-    body = _body(3)
-    if raw:
-        for m in body:
-            if m["role"] == "assistant":
-                m["raw"] = m["reasoning_content"] + "\n</think>\n\nok"
-    return Episode("e", body, [bytes(8)] * 8, {"instruction": "pick up the bowl", "success": False})
+def _samples():
+    return list(sft_samples(episode()))
 
 
 @pytest.fixture
-def encoder(fake_processor, tiny_model_path):
-    return SampleEncoder(fake_processor, PromptRenderer(tiny_model_path), compact_tools(), max_seq_len=4096)
-
-
-def _png():
-    import io
-
-    from PIL import Image
-
-    buf = io.BytesIO()
-    Image.new("RGB", (8, 8)).save(buf, format="PNG")
-    return buf.getvalue()
+def encoder(fake_processor):
+    return SampleEncoder(fake_processor, max_seq_len=4096)
 
 
 def test_losses():
@@ -81,10 +73,7 @@ def test_losses():
 
 
 def test_encoder_masks_only_target(encoder):
-    ep = _episode()
-    ep.images = [_png()] * 8
-    s = sft_samples(ep, ContextBuilder(ContextConfig()))[-1]
-    enc = encoder.encode(s)
+    enc = encoder.encode(_samples()[-1])
     n_target = len(enc.input_ids) - enc.target_start
     assert enc.labels[: enc.target_start] == [IGNORE] * enc.target_start
     assert n_target > 3 and "pixel_values" in enc.vision
@@ -93,9 +82,7 @@ def test_encoder_masks_only_target(encoder):
 
 
 def test_left_padding_and_target_rows(encoder):
-    ep = _episode()
-    ep.images = [_png()] * 8
-    encs = [encoder.encode(s) for s in sft_samples(ep, ContextBuilder(ContextConfig()))[:3]]
+    encs = [encoder.encode(s) for s in _samples()]
     inputs, meta = collate(encs, pad_id=0)
     width = inputs["input_ids"].shape[1]
     for i, e in enumerate(encs):
@@ -110,9 +97,7 @@ def test_left_padding_and_target_rows(encoder):
 
 def test_trainer_reduces_sft_loss(encoder, tmp_path):
     torch.manual_seed(0)
-    ep = _episode()
-    ep.images = [_png()] * 8
-    encs = [encoder.encode(s) for s in sft_samples(ep, ContextBuilder(ContextConfig()))]
+    encs = [encoder.encode(s) for s in _samples()]
     batch = collate(encs, pad_id=0)
     model = ToyLM()
     with torch.no_grad():
@@ -128,9 +113,7 @@ def test_trainer_reduces_sft_loss(encoder, tmp_path):
 
 def test_trainer_resumes_from_last_checkpoint(encoder, tmp_path):
     torch.manual_seed(0)
-    ep = _episode()
-    ep.images = [_png()] * 8
-    batch = collate([encoder.encode(s) for s in sft_samples(ep, ContextBuilder(ContextConfig()))], pad_id=0)
+    batch = collate([encoder.encode(s) for s in _samples()], pad_id=0)
     cfg = LoopConfig(lr=3e-2, grad_accum=1, total_steps=20, warmup_ratio=0.0, log_every=5)
     first = Trainer(ToyLM(), encoder.processor.tokenizer, sft_loss, cfg, tmp_path)
 
@@ -160,19 +143,15 @@ def test_cosine_lr():
     assert cosine_lr(100, 100, 10, 1.0) == pytest.approx(0.0)
 
 
-def test_hf_scorer_aligns_with_student_targets(fake_processor, tiny_model_path, encoder):
-    ep = _episode(raw=True)
-    ep.images = [_png()] * 8
-    sample = rollout_samples(ep, ContextBuilder(ContextConfig()))[-1]
-    head, target = encoder.texts(sample)
-    scorer = HFScorer(ToyLM(), fake_processor, top_k=4)
-    from rua_vlm.render import image_list
-
-    scored = scorer.score(head, target, image_list(sample.prompt, sample.images))
+def test_hf_scorer_aligns_with_student_targets(fake_processor, encoder):
+    sample = list(rollout_samples(episode()))[-1]
+    scored = HFScorer(ToyLM(), fake_processor, top_k=4).score(sample.prompt, sample.target, sample.images)
     sample.teacher = scored.as_dict()
     enc = encoder.encode(sample)
     assert enc is not None and enc.teacher is not None
     assert scored.topk_ids.shape == (len(enc.input_ids) - enc.target_start, 4)
+    sample.teacher["target_ids"] = sample.teacher["target_ids"][1:]
+    assert encoder.encode(sample) is None and encoder.misaligned == 1
 
 
 def test_qwen_image_tokens():
@@ -206,21 +185,11 @@ def test_sglang_scorer_alignment(tiny_model_path):
     assert scored.topk_ids[:, 0].tolist() == ids and math.isclose(float(scored.token_logps[0]), -0.5)
 
 
-def test_concurrent_scoring_matches_serial(tiny_model_path, tmp_path):
-    import threading
-    import time
-
-    from rua_vlm.data.samples import read_samples
-    from rua_vlm.episodes import EpisodeWriter
-    from rua_vlm.train.teacher import Scored, TeacherContext, score_rollouts
-
-    eps = tmp_path / "eps"
-    with EpisodeWriter(eps, shard_size=4) as w:
+def test_concurrent_scoring_matches_serial(tmp_path):
+    with EpisodeWriter(tmp_path / "eps", shard_size=4) as w:
         for i in range(6):
-            e = _episode(raw=True)
-            e.id = f"e{i}"
-            w.write(e)
-    seen, active, peak = [], [0], [0]
+            w.write(episode(f"e{i}"))
+    active, peak = [0], [0]
     lock = threading.Lock()
 
     class FakeScorer:
@@ -228,7 +197,6 @@ def test_concurrent_scoring_matches_serial(tiny_model_path, tmp_path):
             with lock:
                 active[0] += 1
                 peak[0] = max(peak[0], active[0])
-                seen.append(prompt)
             time.sleep(0.01)
             with lock:
                 active[0] -= 1
@@ -236,18 +204,19 @@ def test_concurrent_scoring_matches_serial(tiny_model_path, tmp_path):
             return Scored(np.arange(n), np.zeros((n, 2), dtype=np.int64), np.zeros((n, 2), np.float32),
                           np.zeros(n, np.float32))
 
-    import numpy as np
-
-    teacher = TeacherContext([], "{task}", compact_tools())
-    renderer = PromptRenderer(tiny_model_path)
-    kwargs = dict(scorer=FakeScorer(), teacher_renderer=renderer, teacher=teacher,
-                  student_builder=ContextBuilder(ContextConfig()), turns_per_episode=2, seed=3)
-    serial = score_rollouts(str(eps), str(tmp_path / "a"), concurrency=1, **kwargs)
+    serial = score_rollouts(str(tmp_path / "eps"), str(tmp_path / "a"), scorer=FakeScorer(), concurrency=1)
     assert peak[0] == 1
-    parallel = score_rollouts(str(eps), str(tmp_path / "b"), concurrency=4, **kwargs)
+    parallel = score_rollouts(str(tmp_path / "eps"), str(tmp_path / "b"), scorer=FakeScorer(), concurrency=4)
     assert peak[0] > 1 and serial["turns"] == parallel["turns"] == 12
-    keys = lambda d: sorted((s.episode_id, s.turn) for s in read_samples(str(d)))  # noqa: E731
-    assert keys(tmp_path / "a") == keys(tmp_path / "b")
+    a, b = ({s.key: s.target for s in read_samples(str(tmp_path / d))} for d in "ab")
+    assert a == b and len(a) == 12
+
+
+def test_scoring_problem_flags_a_dead_teacher():
+    assert scoring_problem({"turns": 300, "failed": 2}) is None
+    assert "none of 320" in scoring_problem({"turns": 0, "failed": 320})
+    # the 2026-12-21 cost test: the teacher ran out of memory after 5 turns
+    assert "315 of 320" in scoring_problem({"turns": 5, "failed": 315})
 
 
 def test_length_bucketing_cuts_padding():
@@ -267,3 +236,26 @@ def test_length_bucketing_cuts_padding():
     assert sorted(map(id, out)) == sorted(map(id, items))
     real = sum(len(e.input_ids) for e in items)
     assert padded(out) - real < 0.25 * (padded(items) - real)
+
+
+@pytest.mark.parametrize("num_workers", [0, 2])
+def test_loader_stops_when_too_many_samples_are_skipped(fake_processor, tiny_model_path, tmp_path, num_workers):
+    from rua_vlm.train.data import make_loader
+
+    turns = _samples()
+    encoder = SampleEncoder(fake_processor, max_seq_len=4096)
+    lengths = sorted(len(encoder.encode(s).input_ids) for s in turns)
+    encoder.max_seq_len = lengths[0]  # only the shortest turn fits
+    n = 240 // len(turns) * len(turns)
+    write_samples(turns * (n // len(turns)), str(tmp_path), shard_size=n // 4)
+    kwargs = dict(batch_size=4, pad_id=0, num_workers=num_workers)
+
+    with pytest.raises(RuntimeError, match="over-length.*max_skipped_fraction=0.05"):
+        list(make_loader(str(tmp_path), encoder, **kwargs))
+
+    # Allowed to skip that many: the pass finishes and the totals include what the workers skipped.
+    encoder.skipped = 0
+    loader = make_loader(str(tmp_path), encoder, max_skipped_fraction=1.0, **kwargs)
+    kept = sum(len(meta["keys"]) for _, meta in loader)
+    assert 0 < kept < n
+    assert loader.dataset.skip_report().startswith(f"skipped {n - kept} of {n} samples read")

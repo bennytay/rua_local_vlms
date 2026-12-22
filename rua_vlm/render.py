@@ -1,33 +1,36 @@
-"""Chat-template rendering, done by us rather than by a server, so every stage sees the same text.
+"""The harness's conversation -> the exact prompt text and images a model sees.
 
-Rollouts, SFT, teacher scoring and the Mac benchmark all go through `PromptRenderer.render`.
-Servers then only have to run raw text + images (SGLang `/generate`, MLX, HF `generate`), which
-removes a whole class of "the server rendered the template differently" bugs.
+We apply the chat template ourselves, not the server, and store the resulting text with every reply.
+SFT, teacher scoring and the Mac benchmark then reuse that text as it was, so no stage can render the
+conversation differently from another.
 
-Only a tokenizer (jinja template) is needed here, not torch, so this also runs in the simulator venv.
+Only a tokenizer (its jinja template) is needed here, not torch.
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import threading
 from typing import Any
 
-from .chat import Message, for_template
+EOS = "<|im_end|>"
+IMAGE_PAD = "<|image_pad|>"
 
 
 class PromptRenderer:
-    def __init__(self, model: str, *, enable_thinking: bool = True, template_kwargs: dict | None = None):
+    """Teacher and student share one template, the teacher's: Semi-OPD compares them token by token."""
+
+    def __init__(self, model: str, *, enable_thinking: bool = False):
         self.model = model
         self.enable_thinking = enable_thinking
-        self.template_kwargs = dict(template_kwargs or {})
         self._tokenizer = None
         self._lock = threading.Lock()
 
     @property
     def tokenizer(self):
-        # Loaded once under a lock: teacher scoring renders from many threads, and both
-        # functools.cached_property (no lock since Python 3.12) and transformers' lazy imports race
-        # there ("cannot import name 'AutoTokenizer' from 'transformers'" in the GPU smoke test).
+        # Loaded once under a lock: callers share a renderer across threads, and transformers' lazy
+        # imports race ("cannot import name 'AutoTokenizer' from 'transformers'", GPU smoke test).
         if self._tokenizer is None:
             with self._lock:
                 if self._tokenizer is None:
@@ -36,53 +39,51 @@ class PromptRenderer:
                     self._tokenizer = AutoTokenizer.from_pretrained(self.model)
         return self._tokenizer
 
-    @property
-    def image_token(self) -> str:
-        return "<|image_pad|>"
-
-    def render(self, messages: list[Message], tools: list[dict] | None, *, add_generation_prompt: bool = True) -> str:
-        """Template text; image parts become the model's vision placeholders (one per image)."""
-        placeholders = [None] * (1 + max((p["index"] for m in messages if isinstance(m.get("content"), list)
-                                          for p in m["content"] if p.get("type") == "image"), default=-1))
-        text = self.tokenizer.apply_chat_template(
-            for_template(messages, placeholders), tools=tools, tokenize=False,
-            add_generation_prompt=add_generation_prompt, enable_thinking=self.enable_thinking,
-            **self.template_kwargs,
-        )
-        if not isinstance(text, str):
-            raise TypeError("Chat template did not return a string")
-        return text
-
-    def split_target(self, prompt: list[Message], target: Message, tools: list[dict] | None) -> tuple[str, str]:
-        """(prompt text with generation prompt, target text) for one assistant turn.
-
-        The target text is what the model should produce: the rendered assistant turn after the
-        generation prompt, up to and including its end-of-turn token.
-        """
-        head = self.render(prompt, tools, add_generation_prompt=True)
-        full = self.render([*prompt, target], tools, add_generation_prompt=False)
-        if not full.startswith(head):
-            raise ValueError("Chat template is not prefix-stable for this turn; cannot isolate the target")
-        tail = full[len(head):]
-        end = tail.find(self.eos_text)
-        if end < 0:
-            raise ValueError("Rendered assistant turn has no end-of-turn token")
-        return head, tail[: end + len(self.eos_text)]
-
-    @property
-    def eos_text(self) -> str:
-        return "<|im_end|>"
-
-    def count_tokens(self, text: str) -> int:
-        return len(self.tokenizer(text, add_special_tokens=False)["input_ids"])
+    def render(self, messages: list[dict], tools: list[dict] | None) -> tuple[str, list[bytes]]:
+        """(prompt text ending where the reply starts, images in placeholder order)."""
+        converted, images = from_openai(messages)
+        text = self.tokenizer.apply_chat_template(converted, tools=tools, tokenize=False, add_generation_prompt=True,
+                                                  enable_thinking=self.enable_thinking)
+        if text.count(IMAGE_PAD) != len(images):
+            raise ValueError(f"the template made {text.count(IMAGE_PAD)} placeholders for {len(images)} images")
+        return text, images
 
 
-def raw_target(raw_completion: str, eos_text: str = "<|im_end|>") -> str:
-    """A sampled completion as a training target (servers strip the stop token)."""
-    return raw_completion if raw_completion.endswith(eos_text) else raw_completion + eos_text
+def from_openai(messages: list[dict]) -> tuple[list[dict], list[bytes]]:
+    """OpenAI chat messages (data-URI images, JSON-string arguments) in the form Qwen's templates take."""
+    out: list[dict] = []
+    images: list[bytes] = []
+    for message in messages:
+        message = dict(message)
+        if isinstance(message.get("content"), list):
+            parts = []
+            for part in message["content"]:
+                if part["type"] == "image_url":
+                    images.append(_data_uri(part["image_url"]["url"]))
+                    part = {"type": "image"}
+                parts.append(part)
+            message["content"] = parts
+        elif message.get("content") is None:
+            message["content"] = ""
+        if message.get("tool_calls"):
+            message["tool_calls"] = [{**c, "function": {"name": c["function"]["name"],
+                                                        "arguments": _arguments(c["function"]["arguments"])}}
+                                     for c in message["tool_calls"]]
+        out.append(message)
+    return out, images
 
 
-def image_list(prompt: list[Message], images: list[Any]) -> list[Any]:
-    """The images a rendered prompt consumes, in placeholder order."""
-    return [images[p["index"]] for m in prompt if isinstance(m.get("content"), list)
-            for p in m["content"] if p.get("type") == "image"]
+def _data_uri(url: str) -> bytes:
+    head, sep, data = url.partition(";base64,")
+    if not sep or not head.startswith("data:"):
+        raise ValueError(f"expected an inline image, got {url[:40]!r}")
+    return base64.b64decode(data)
+
+
+def _arguments(value: Any) -> dict:
+    return json.loads(value or "{}") if isinstance(value, str) else dict(value or {})
+
+
+def image_data_uri(data: bytes) -> str:
+    kind = "png" if data.startswith(b"\x89PNG") else "jpeg"
+    return f"data:image/{kind};base64,{base64.b64encode(data).decode()}"

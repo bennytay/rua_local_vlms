@@ -1,52 +1,77 @@
-"""The study's results table from evaluation runs on disk.
+"""The results tables, and what the plan says to do about them.
 
-Layout: runs/eval/<model label>/<benchmark>/s<seed>/part-*.parquet (one `rua eval` per cell).
-The table reports success per benchmark with a 95% interval clustered over seeds and tasks, and
-the PRO drop (Spatial minus PRO-Spatial), the headline of part 2.
+Layout on disk: runs/eval/<model label>/{black,held_out_colour}/part-*.parquet, written by `rua eval`.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
 from pathlib import Path
 
-from ..episodes import read_metas
-from .stats import clustered_bootstrap_ci, markdown_table
+from ..episodes import read_episodes
+from .stats import Tally, paired_difference, wilson
 
-BENCH_ORDER = ("libero_spatial", "libero_pro_spatial", "libero_plus_spatial")
+SPLITS = ("black", "held_out_colour")
+CLOSE_ENOUGH = 0.05  # the plan's bar: SFT within 5 points of the teacher is a finished project
+BARELY_WORKS = 0.05
 
 
-def collect(root: str | Path) -> dict[str, dict[str, list[dict]]]:
-    """{model: {benchmark: [episode meta, ...]}}"""
-    out: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
-    root = Path(root)
-    for model_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-        for bench_dir in sorted(p for p in model_dir.iterdir() if p.is_dir()):
-            if not any(bench_dir.rglob("*.parquet")):
-                continue
-            out[model_dir.name][bench_dir.name].extend(read_metas(bench_dir))
+def tally(directory: Path) -> Tally:
+    out = Tally()
+    if directory.is_dir() and any(directory.glob("*.parquet")):
+        for episode in read_episodes(directory, with_images=False):
+            out.add(episode)
     return out
 
 
-def results_table(root: str | Path) -> str:
-    data = collect(root)
+def collect(root: str | Path) -> dict[str, dict[str, Tally]]:
+    return {d.name: {split: tally(d / split) for split in SPLITS} for d in sorted(Path(root).iterdir()) if d.is_dir()}
+
+
+def report(root: str | Path, *, teacher: str = "teacher", student: str = "sft") -> str:
+    results = collect(root)
+    parts = [_summary(results), _tasks(results)]
+    if teacher in results and student in results and results[teacher]["black"].n and results[student]["black"].n:
+        parts.append(verdict(results[teacher]["black"], results[student]["black"]))
+    return "\n\n".join(parts)
+
+
+def _rate(t: Tally) -> str:
+    if not t.n:
+        return ""
+    low, high = wilson(t.successes, t.n)
+    return f"{t.rate:.1%} [{low:.0%}, {high:.0%}] ({t.successes}/{t.n})"
+
+
+def _summary(results: dict[str, dict[str, Tally]]) -> str:
     rows = []
-    for model, benches in data.items():
-        row: dict = {"model": model}
-        for bench in BENCH_ORDER:
-            metas = benches.get(bench, [])
-            if not metas:
-                continue
-            clusters: dict[str, list[float]] = defaultdict(list)
-            for m in metas:
-                spec = m.get("spec", {})
-                clusters[f"{spec.get('seed')}/{spec.get('suite')}/{spec.get('task')}"].append(float(bool(m.get("success"))))
-            rate = sum(sum(v) for v in clusters.values()) / sum(len(v) for v in clusters.values())
-            lo, hi = clustered_bootstrap_ci(clusters)
-            row[bench] = f"{100 * rate:.1f}% [{100 * lo:.1f}, {100 * hi:.1f}] (n={len(metas)})"
-            row[f"_{bench}"] = rate
-        if "_libero_spatial" in row and "_libero_pro_spatial" in row:
-            row["pro_drop_pp"] = f"{100 * (row['_libero_spatial'] - row['_libero_pro_spatial']):.1f}"
-        rows.append(row)
-    columns = ["model", *[b for b in BENCH_ORDER if any(b in r for r in rows)], "pro_drop_pp"]
-    return markdown_table([{c: r.get(c) for c in columns} for r in rows], columns)
+    for label, splits in results.items():
+        t = splits["black"]
+        ends = ", ".join(f"{k} {v}" for k, v in t.ends.most_common() if k != "success")
+        rows.append([label, _rate(t), _rate(splits["held_out_colour"]),
+                     f"{t.script_errors / t.scripts:.1%} of {t.scripts}" if t.scripts else "",
+                     f"{t.no_script / t.turns:.1%}" if t.turns else "", f"{t.turns / t.n:.1f}" if t.n else "",
+                     f"{t.reply_tokens / t.turns:.0f}" if t.turns else "", ends])
+    return table(["model", "success (black bowl)", "success (colour never trained on)", "scripts that failed",
+                  "replies without a script", "replies per run", "tokens per reply", "how failures ended"], rows)
+
+
+def _tasks(results: dict[str, dict[str, Tally]]) -> str:
+    tasks = sorted({t for splits in results.values() for t in splits["black"].by_task})
+    rows = [[f"task {t}", *(f"{sum(wins)}/{len(wins)}" if (wins := splits["black"].by_task.get(t)) else ""
+                            for splits in results.values())] for t in tasks]
+    return table(["", *results], rows)
+
+
+def verdict(teacher: Tally, student: Tally) -> str:
+    gap, low, high = paired_difference(teacher.outcomes, student.outcomes)
+    line = f"Teacher minus student: {gap * 100:+.1f} points, 95% interval {low * 100:+.1f} to {high * 100:+.1f}. "
+    if student.rate <= BARELY_WORKS:
+        return line + "The student barely solves anything: check the data and format before spending more, or try the 4B."
+    if gap <= CLOSE_ENOUGH:
+        return line + "Within 5 points: stop here, SFT was enough."
+    return line + "Clearly behind but solving some: run one Semi-OPD round and test again."
+
+
+def table(header: list[str], rows: list[list[str]]) -> str:
+    lines = [header, ["---"] * len(header), *rows]
+    return "\n".join("| " + " | ".join(r) + " |" for r in lines)
