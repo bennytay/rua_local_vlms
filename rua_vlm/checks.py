@@ -3,7 +3,8 @@
 1. Teacher and student share a vocabulary (Semi-OPD compares their distributions token by token).
 2. Both processors turn a camera picture into the same number of tokens (the prompts must line up).
 3. The teacher's template ends a prompt with thinking switched off, as Fast-RUA was trained and tested.
-4. SAM 3 finds a bowl in a real LIBERO picture, and a scripted episode plays from start to finish.
+4. The student trains on a sample in our format: its loss on a short script is finite and sensible.
+5. SAM 3 finds a bowl in a real LIBERO picture, and a scripted episode plays from start to finish.
 """
 
 from __future__ import annotations
@@ -40,6 +41,29 @@ def check_template(cfg: StudyConfig) -> tuple[bool, str]:
     return text.endswith(NO_THINKING), f"the prompt ends with {text[-40:]!r}"
 
 
+def check_training(cfg: StudyConfig) -> tuple[bool, str]:
+    import io
+
+    from PIL import Image
+
+    from .data.samples import Sample
+    from .train.collate import SampleEncoder, collate
+    from .train.modeling import load_student
+    from .train.trainer import sft_loss
+
+    picture = io.BytesIO()
+    Image.new("RGB", (512, 512), (120, 90, 60)).save(picture, format="JPEG")
+    prompt = (f"<|im_start|>user\nLook at the table.<|vision_start|>{IMAGE_PAD}<|vision_end|><|im_end|>\n"
+              f"<|im_start|>assistant\n{NO_THINKING}")
+    reply = "<tool_call>\n<function=python>\n<parameter=code>\nprint(1)\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    model, processor = load_student(cfg.model.student, attn_implementation=cfg.model.attn_implementation)
+    encoded = SampleEncoder(processor, max_seq_len=cfg.sft.max_seq_len).encode(
+        Sample(episode_id="check", turn=0, prompt=prompt, images=[picture.getvalue()], target=reply))
+    inputs, meta = collate([encoded], processor.tokenizer.pad_token_id)
+    loss = sft_loss(model, {k: v.to(next(model.parameters()).device) for k, v in inputs.items()}, meta)[0].item()
+    return 0 < loss < 10, f"loss {loss:.2f} on {len(encoded.input_ids)} tokens (guessing at random is about 12)"
+
+
 SCRIPT = """# %% look
 found = robot.find('agentview', 'black bowl')
 print(len(found), 'bowls')
@@ -69,6 +93,7 @@ def run_checks(cfg: StudyConfig, *, live: bool) -> bool:
         ("teacher and student vocabularies match", check_vocabulary),
         ("pictures cost both models the same tokens", check_image_tokens),
         ("the prompt switches thinking off", check_template),
+        ("the student's loss on one sample is sensible", check_training),
     ]
     if live:
         checks.append(("a scripted LIBERO episode plays, with SAM 3", check_episode))
