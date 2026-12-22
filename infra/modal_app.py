@@ -121,6 +121,22 @@ def _run_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
     return {"script": script, "status": status, "hours": round((time.time() - start) / HOUR, 2)}
 
 
+def _hf_secret() -> list[modal.Secret]:
+    """The Hugging Face token, if it exists. Only SAM 3's gated weights need it, so preflight can still
+    check everything else without."""
+    if not modal.is_local():
+        return []
+    secret = modal.Secret.from_name("huggingface", required_keys=["HF_TOKEN"])
+    try:
+        secret.hydrate()
+    except modal.exception.NotFoundError as exc:
+        print(f"WARNING: SAM 3's weights can't be downloaded: {exc}")
+        return []
+    except modal.exception.AuthError:  # not signed in (tests, or reading a plan)
+        return []
+    return [secret]
+
+
 @app.function(image=image, volumes=VOLUMES, timeout=int(24 * HOUR), **MACHINES["gpu"])
 def gpu_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
     return _run_step(script, env, cap_hours)
@@ -132,7 +148,7 @@ def sim_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
 
 
 @app.function(image=image, volumes=VOLUMES, timeout=int(24 * HOUR), **MACHINES["cpu"],
-              secrets=[modal.Secret.from_name("huggingface")])  # the only step that downloads weights
+              secrets=_hf_secret())  # the only step that downloads weights
 def cpu_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
     return _run_step(script, env, cap_hours)
 
