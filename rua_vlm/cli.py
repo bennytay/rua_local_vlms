@@ -121,7 +121,7 @@ def cmd_score(args, cfg: StudyConfig) -> None:
 
     scorer = SGLangScorer(args.url, PromptRenderer(cfg.model.teacher), top_k=cfg.distill.top_k)
     stats = score_rollouts(cfg.distill.practice, cfg.distill.scored, scorer=scorer, seed=cfg.seed,
-                           concurrency=cfg.distill.scoring_concurrency)
+                           concurrency=cfg.distill.scoring_concurrency, max_tokens=cfg.distill.max_seq_len)
     print(json.dumps(stats))
     problem = scoring_problem(stats)
     # scoring_stats.json marks the scoring as done (steps skip it when resuming), so a failed one

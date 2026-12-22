@@ -16,6 +16,7 @@ import logging
 import math
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
@@ -148,21 +149,25 @@ class HFScorer:
 
 # --- the scoring job -----------------------------------------------------------------------------
 
-def score_rollouts(episodes_dir: str, output: str, *, scorer, concurrency: int = 1, seed: int = 0) -> dict:
-    """Score every turn of the practice runs and write scored sample shards.
+def score_rollouts(episodes_dir: str, output: str, *, scorer, concurrency: int = 1, seed: int = 0,
+                   max_tokens: int | None = None) -> dict:
+    """Score the practice runs' turns, up to `max_tokens` long, and write scored sample shards.
+
+    A student that is stuck fills its history with failed scripts, so its late turns can be longer than
+    training accepts. They are dropped here, before the teacher spends GPU time on them.
 
     The server's prefix cache must hold the history of all `concurrency` episodes; with too many they
     evict each other and every turn is prefilled from scratch. `cache_hit_rate` shows which it was.
     """
     episodes = list(read_episodes(episodes_dir))
     stats = {"episodes": len(episodes), "turns": 0, "failed": 0, "target_tokens": 0, "concurrency": concurrency,
-             "prompt_tokens": 0, "cached_tokens": 0}
+             "prompt_tokens": 0, "cached_tokens": 0, "dropped": Counter()}
     lock = threading.Lock()
     start = time.perf_counter()
 
     def score_episode(episode: Episode) -> list[Sample]:
-        out = []
-        for sample in rollout_samples(episode):  # in order: each turn extends the last one's cached prefix
+        out, dropped = [], Counter()
+        for sample in rollout_samples(episode, max_tokens=max_tokens, dropped=dropped):  # in order: each turn extends the last one's cached prefix
             try:
                 s = scorer.score(sample.prompt, sample.target, sample.images)
             except Exception as exc:  # noqa: BLE001 - counted; `rua score` fails if there are many
@@ -176,6 +181,8 @@ def score_rollouts(episodes_dir: str, output: str, *, scorer, concurrency: int =
                 stats["prompt_tokens"] += s.prompt_tokens
                 stats["cached_tokens"] += s.cached_tokens
             out.append(replace(sample, teacher=s.as_dict()))
+        with lock:
+            stats["dropped"].update(dropped)
         return out
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
