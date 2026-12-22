@@ -88,7 +88,7 @@ for C in study lean modal; do   # RunPod (full and lean) and Modal prices
 done | tee $OUT/projection.md
 
 # 7. Teacher sanity, last: Neso-27B plays 20 LIBERO-Spatial episodes in its own context (published: 70.6%).
-#    Its episodes are long (~1K tokens a turn, dozens of turns), so it runs after the measurements are
+#    Its episodes are long (dozens of turns, some with thousands of tokens), so it runs after the measurements are
 #    saved and under its own time limit; finished episodes are kept if the limit cuts it short (and
 #    written every few minutes, so a preemption keeps them too). 6 workers: the server runs at most 7
 #    requests at once (its Gated DeltaNet state cache), so an 8th would only queue.

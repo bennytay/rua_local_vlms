@@ -117,7 +117,7 @@ class RolloutJob:
     tools: str = "compact"
     temperature: float = 1.0
     top_p: float = 0.95
-    max_new_tokens: int = 512
+    max_new_tokens: int = 4096
     enable_thinking: bool = True
     max_turns: int = 120
     max_actions: int = 200

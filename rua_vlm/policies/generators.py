@@ -22,7 +22,7 @@ class Sampling:
     temperature: float = 1.0
     top_p: float = 0.95
     top_k: int = 20
-    max_new_tokens: int = 512
+    max_new_tokens: int = 4096
     seed: int | None = None
     stop: tuple[str, ...] = ("<|im_end|>",)
 

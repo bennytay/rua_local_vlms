@@ -15,7 +15,7 @@ model:
   student: Qwen/Qwen3.5-2B
   teacher: molinx-ai/Neso-27B
   dtype: bfloat16
-  max_new_tokens: 512
+  max_new_tokens: 4096      # Neso-18K turns: median 146 tokens, p99 2.6K, 0.34% above 4096
   enable_thinking: true
 
 sim:
@@ -33,14 +33,17 @@ sft:                        # step 1: SFT warm start on Neso-18K
   lr: 1.0e-5
   batch_size: 8
   grad_accum: 4
-  max_seq_len: 4096
+  max_seq_len: 8192         # prompt + reply; Neso-18K median 4.2K, p99.5 7.7K. Longer samples are dropped
+  max_skipped_fraction: 0.05  # stop if more than this share of samples is dropped
   freeze_vision: true
 
 distill:                    # step 4: Semi-OPD (per seed)
   rounds: 3
   episodes_per_round: 1000
   epochs_per_round: 2
-  turns_per_episode: 8      # turns scored per rollout; episodes run ~40 turns, so this is the cost knob
+  turns_per_episode: 8      # turns scored per rollout; Neso-18K runs average ~22, so this is the cost knob
+  max_seq_len: 8192
+  max_skipped_fraction: 0.05
   top_k: 32
   loss: forward_kl_topk
   clip: 10.0

@@ -112,4 +112,16 @@ ruff check rua_vlm tests infra/modal_app.py
 * mlx-vlm API names; LIBERO closed-loop on macOS.
 * EGL rendering inside Modal containers (falls back to `MUJOCO_GL=osmesa`, slower); the Modal image has not been built yet.
 * The teacher's tool list is approximated with Neso's MCP tool schemas (Codex adds its own wrapper).
-* Neso-27B writes ~1K tokens per turn over ~40 turns, so only 8 turns per episode are scored.
+
+## Measured on Neso-18K
+
+3,804 of its runs, 80,753 turns, tokenised with the student's own prompt settings (2026-12-22):
+
+| Tokens | Mean | Median | p99 | Max |
+|---|---|---|---|---|
+| Reply | 300 | 146 | 2,635 | 8,302 |
+| Prompt + reply | 3,818 | 4,173 | 6,814 | 13,121 |
+
+Runs average ~22 turns, of which 8 are trained on or scored. `model.max_new_tokens` (4,096) and
+`max_seq_len` (8,192) are set from this table. Training drops samples above `max_seq_len` and stops
+with an error if more than `max_skipped_fraction` (5%) of them are dropped.

@@ -34,7 +34,7 @@ class ModelConfig:
     teacher: str = "molinx-ai/Neso-27B"
     dtype: str = "bfloat16"
     attn_implementation: str = "sdpa"
-    max_new_tokens: int = 512
+    max_new_tokens: int = 4096  # reply cap in rollouts and eval; 0.34% of Neso-18K's turns are longer
     enable_thinking: bool = True
 
 
@@ -58,7 +58,8 @@ class SFTConfig:
     weight_decay: float = 0.0
     batch_size: int = 8
     grad_accum: int = 4
-    max_seq_len: int = 4096
+    max_seq_len: int = 8192  # prompt + reply tokens; longer samples are dropped (Neso-18K p99.5 = 7.7K)
+    max_skipped_fraction: float = 0.05  # stop training if more than this share of samples is dropped
     freeze_vision: bool = True
     gradient_checkpointing: bool = True
     lora_rank: int = 0  # 0 = full fine-tune; >0 = LoRA (bf16 weights), for 8 GB laptop GPUs
@@ -85,7 +86,8 @@ class DistillConfig:
     lr: float = 1e-6
     batch_size: int = 8
     grad_accum: int = 4
-    max_seq_len: int = 4096
+    max_seq_len: int = 8192
+    max_skipped_fraction: float = 0.05
     temperature: float = 1.0  # student sampling temperature for rollouts
     teacher_backend: str = "sglang"  # "sglang" (prefill-only server) or "hf"
     teacher_url: str = "http://127.0.0.1:30000"

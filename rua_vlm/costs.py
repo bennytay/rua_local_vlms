@@ -23,7 +23,7 @@ class Throughput:
     eval_episodes_per_hour: float = 150.0
     measured_workers: int = 8
     teacher_scored_turns_per_hour: float = 6000.0  # A100, prefill only, radix-cached prefixes
-    sft_samples_per_hour: float = 9000.0  # A100, 2B full fine-tune, ~1.5K tokens per sample
+    sft_samples_per_hour: float = 9000.0  # A100, 2B full fine-tune, before step 0 measured it
     distill_samples_per_hour: float = 8000.0
     scoring_concurrency: int | None = None  # the scoring concurrency that gave teacher_scored_turns_per_hour
     turns_per_episode: float = 40.0

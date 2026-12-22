@@ -267,3 +267,29 @@ def test_length_bucketing_cuts_padding():
     assert sorted(map(id, out)) == sorted(map(id, items))
     real = sum(len(e.input_ids) for e in items)
     assert padded(out) - real < 0.25 * (padded(items) - real)
+
+
+@pytest.mark.parametrize("num_workers", [0, 2])
+def test_loader_stops_when_too_many_samples_are_skipped(fake_processor, tiny_model_path, tmp_path, num_workers):
+    from rua_vlm.data.samples import write_samples
+    from rua_vlm.train.data import make_loader
+
+    ep = _episode()
+    ep.images = [_png()] * 8
+    turns = sft_samples(ep, ContextBuilder(ContextConfig()))
+    encoder = SampleEncoder(fake_processor, PromptRenderer(tiny_model_path), compact_tools())
+    lengths = sorted(len(encoder.encode(s).input_ids) for s in turns)
+    encoder.max_seq_len = lengths[0]  # only the shortest turn fits
+    n = 240 // len(turns) * len(turns)
+    write_samples(turns * (n // len(turns)), str(tmp_path), shard_size=n // 4)
+    kwargs = dict(batch_size=4, pad_id=0, num_workers=num_workers)
+
+    with pytest.raises(RuntimeError, match="over-length.*max_skipped_fraction=0.05"):
+        list(make_loader(str(tmp_path), encoder, **kwargs))
+
+    # Allowed to skip that many: the pass finishes and the totals include what the workers skipped.
+    encoder.skipped = 0
+    loader = make_loader(str(tmp_path), encoder, max_skipped_fraction=1.0, **kwargs)
+    kept = sum(len(meta["keys"]) for _, meta in loader)
+    assert 0 < kept < n
+    assert loader.dataset.skip_report().startswith(f"skipped {n - kept} of {n} samples read")

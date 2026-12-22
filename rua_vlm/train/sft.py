@@ -46,7 +46,7 @@ def run_sft(cfg: StudyConfig, samples: str | list[str], *, init: str | None = No
     trainer = Trainer(model, processor, sft_loss, loop, output)
     loader = make_loader(samples, encoder, batch_size=s.batch_size, pad_id=processor.tokenizer.pad_token_id,
                          num_workers=num_workers, seed=s.seed, epochs=s.epochs,
-                         skip=trainer.samples_seen)
+                         skip=trainer.samples_seen, max_skipped_fraction=s.max_skipped_fraction)
     trainer.fit(loader)
-    log.info("skipped %d over-length samples", encoder.skipped)
+    log.info("%s", loader.dataset.skip_report())
     return output / "final"

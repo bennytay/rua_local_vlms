@@ -69,9 +69,9 @@ def run_distill(cfg: StudyConfig, scored: str | list[str], *, init: str, output:
     trainer = Trainer(model, processor, loss, loop, out)
     loader = make_loader(scored, encoder, batch_size=d.batch_size, pad_id=processor.tokenizer.pad_token_id,
                          num_workers=num_workers, seed=d.seed, epochs=d.epochs_per_round,
-                         skip=trainer.samples_seen)
+                         skip=trainer.samples_seen, max_skipped_fraction=d.max_skipped_fraction)
     trainer.fit(loader)
-    log.info("dropped %d misaligned and %d over-length samples", encoder.misaligned, encoder.skipped)
+    log.info("%s", loader.dataset.skip_report())
     return out / "final"
 
 

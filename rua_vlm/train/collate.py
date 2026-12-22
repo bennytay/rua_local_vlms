@@ -32,7 +32,7 @@ class Encoded:
 
 
 class SampleEncoder:
-    def __init__(self, processor, renderer: PromptRenderer, tools: list[dict] | None, *, max_seq_len: int = 4096):
+    def __init__(self, processor, renderer: PromptRenderer, tools: list[dict] | None, *, max_seq_len: int = 8192):
         self.processor = processor
         self.renderer = renderer
         self.tools = tools
