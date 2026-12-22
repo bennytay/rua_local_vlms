@@ -259,3 +259,13 @@ def test_loader_stops_when_too_many_samples_are_skipped(fake_processor, tiny_mod
     kept = sum(len(meta["keys"]) for _, meta in loader)
     assert 0 < kept < n
     assert loader.dataset.skip_report().startswith(f"skipped {n - kept} of {n} samples read")
+
+
+def test_the_training_check_runs_one_sample(fake_processor, monkeypatch):
+    from rua_vlm import checks
+    from rua_vlm.config import StudyConfig
+    from rua_vlm.train import modeling
+
+    monkeypatch.setattr(modeling, "load_student", lambda *a, **k: (ToyLM(), fake_processor))
+    _, detail = checks.check_training(StudyConfig())
+    assert detail.startswith("loss ")
