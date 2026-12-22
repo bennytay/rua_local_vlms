@@ -44,3 +44,13 @@ def test_the_report_gives_the_plans_decision(tmp_path, wins, advice):
     _write(tmp_path, "sft", 30, split="held_out_colour", n=50)
     text = report(tmp_path)
     assert advice in text and f"({wins}/200)" in text and "(30/50)" in text
+
+
+@pytest.mark.parametrize("wins, code", [(0, 3), (2, 3), (3, 0)])
+def test_gate_stops_a_student_that_learned_nothing(tmp_path, wins, code):
+    from rua_vlm.cli import main
+
+    _write(tmp_path, "sft", wins, n=50)
+    with pytest.raises(SystemExit) as stop:
+        main(["--config", "configs/pilot.yaml", "-o", f"eval.output={tmp_path}", "gate"])
+    assert stop.value.code == code

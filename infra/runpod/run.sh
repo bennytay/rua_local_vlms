@@ -51,7 +51,7 @@ echo "=== installs"
   touch logs/installed
 }
 
-while sleep "$SAVE_EVERY"; do "${SYNC[@]}" up || echo "saving failed; trying again later"; done & SAVER=$!
+while sleep "$SAVE_EVERY" >/dev/null 2>&1; do "${SYNC[@]}" up || echo "saving failed; trying again later"; done & SAVER=$!
 LEFT=$(( $(awk "BEGIN {printf \"%d\", $MAX_HOURS * 3600}") - ($(date +%s) - START) ))
 [ $LEFT -gt 0 ] || { echo "MAX_HOURS reached before the step started" >&2; exit 124; }
 echo "=== $STEP (at most $(( LEFT / 60 )) more minutes)"

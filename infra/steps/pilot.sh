@@ -9,4 +9,4 @@ TEACHER_TEST=0 bash infra/steps/teacher.sh
 bash infra/steps/sft.sh
 EVALS="sft=$(setting sft.output)/final" bash infra/steps/eval.sh
 rua gate
-touch "$PASSED"
+mkdir -p "$(dirname "$PASSED")"; touch "$PASSED"
