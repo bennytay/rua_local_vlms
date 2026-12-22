@@ -13,8 +13,8 @@ import sys
 
 from huggingface_hub import HfApi, get_hf_file_metadata, hf_hub_url, snapshot_download
 
-KEEP = ["data/teacher_runs/**", "data/practice_runs/**", "data/scored_samples/**", "runs/**", "logs/*.log",
-        "checkpoints/*/final/**", "checkpoints/*/train_log.jsonl"]
+KEEP = {"data": ["teacher_runs/**", "practice_runs/**", "scored_samples/**"], "runs": ["**"], "logs": ["*.log"],
+        "checkpoints": ["*/final/**", "*/train_log.jsonl"]}
 
 
 def main(action: str) -> None:
@@ -34,9 +34,11 @@ def main(action: str) -> None:
         if not api.repo_info(repo, repo_type="dataset").private:
             raise SystemExit(f"{repo} is public; make it private or set HF_REPO")
     elif action == "up":
-        api.upload_folder(repo_id=repo, repo_type="dataset", folder_path=".", allow_patterns=KEEP)
+        for folder, patterns in KEEP.items():
+            api.upload_folder(repo_id=repo, repo_type="dataset", folder_path=folder, path_in_repo=folder,
+                              allow_patterns=patterns)
     elif action == "down":
-        snapshot_download(repo, repo_type="dataset", local_dir=".", allow_patterns=KEEP)
+        snapshot_download(repo, repo_type="dataset", local_dir=".", allow_patterns=[f"{d}/{p}" for d, ps in KEEP.items() for p in ps])
     else:
         raise SystemExit(__doc__)
     print(f"results repo: {action} ok")

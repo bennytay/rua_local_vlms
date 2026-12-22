@@ -58,7 +58,6 @@ image = (
     .env({"NVIDIA_DRIVER_CAPABILITIES": "all", "HF_HOME": "/root/.cache/huggingface", "UV_LINK_MODE": "copy"})
     # Environments first (slow, rarely change): pyproject + setup scripts only.
     .add_local_file(REPO / "pyproject.toml", f"{ROOT}/pyproject.toml", copy=True)
-    .add_local_file(REPO / "README.md", f"{ROOT}/README.md", copy=True)
     .add_local_file(REPO / "infra/setup_gpu.sh", f"{ROOT}/infra/setup_gpu.sh", copy=True)
     .add_local_file(REPO / "infra/setup_sim.sh", f"{ROOT}/infra/setup_sim.sh", copy=True)
     .run_commands(f"cd {ROOT} && RUA_DEPS_ONLY=1 bash infra/setup_gpu.sh", f"cd {ROOT} && bash infra/setup_sim.sh")
@@ -225,12 +224,6 @@ def _run(steps: list[tuple[str, str, str, float]], confirm: bool, config: str = 
 @app.local_entrypoint()
 def preflight(confirm: bool = False, cap_hours: float = 1.5):
     _run([("preflight (no GPU)", "cpu", "preflight.sh", cap_hours)], confirm)
-
-
-@app.local_entrypoint()
-def versions(confirm: bool = False, cap_hours: float = 0.1):
-    """Exact package versions in the image, to pin other machines to (infra/versions/)."""
-    _run([("package versions (no GPU)", "cpu", "versions.sh", cap_hours)], confirm)
 
 
 @app.local_entrypoint()
