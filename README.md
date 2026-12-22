@@ -49,8 +49,8 @@ Two ways to run them, both with a hard limit on time:
 SAM 3's weights are gated: ask for access at
 [huggingface.co/facebook/sam3](https://huggingface.co/facebook/sam3) and set `HF_TOKEN`.
 
-`rua cost project` prints the estimate. Until the run-through has measured the speeds it uses guesses, and
-says so: about $25 to the SFT result and $12 more for Semi-OPD on RunPod.
+`rua cost project` prints the estimate. At the speeds of the one-task trial (2026-12-22): about $27 to the
+SFT result on Modal or $10 on RunPod's community cloud, and very roughly $45 or $17 more for Semi-OPD.
 
 ## The code
 

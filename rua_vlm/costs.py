@@ -1,7 +1,8 @@
 """Hours and dollars for the whole study, from the speeds measured in the one-task run-through.
 
 `rua cost measure` reads the run-through's outputs and writes the speeds; `rua cost project` turns
-them into a table with the config's prices. Before that the speeds below are guesses, and it says so.
+them into a table with the config's prices. A speed missing from that file falls back to the default
+below, and the table names it.
 """
 
 from __future__ import annotations
@@ -20,13 +21,15 @@ from .tasks import NUM_TASKS
 
 @dataclass
 class Speeds:
-    teacher_episodes_per_hour: float = 60.0
-    student_episodes_per_hour: float = 100.0
-    sft_samples_per_hour: float = 4000.0
-    scored_turns_per_hour: float = 1500.0
-    distill_samples_per_hour: float = 4000.0
-    clean_turns_per_teacher_run: float = 7.0
-    turns_per_practice_run: float = 10.0
+    """Defaults: the one-task trial on a Modal A100, 2026-12-22, except the two marked as guesses."""
+
+    teacher_episodes_per_hour: float = 330.0
+    student_episodes_per_hour: float = 119.0  # a student that keeps failing; a good one needs fewer replies
+    sft_samples_per_hour: float = 3400.0
+    scored_turns_per_hour: float = 3584.0
+    distill_samples_per_hour: float = 1500.0  # guess: the trial's training stopped before it logged a speed
+    clean_turns_per_teacher_run: float = 6.3
+    turns_per_practice_run: float = 12.0  # guess: between the teacher's 6 and the barely trained student's 47
 
     @classmethod
     def load(cls, path: str | Path | None) -> tuple[Speeds, list[str]]:
@@ -79,9 +82,9 @@ def render(cfg: StudyConfig, speeds: Speeds, measured: list[str]) -> str:
     for title, lines in zip(("to the SFT result", "optional Semi-OPD round"), project(cfg, speeds)):
         out += [f"| {ln.step} | {names[ln.machine]} | {ln.hours:.1f} | ${ln.dollars:.0f} |" for ln in lines]
         out.append(f"| **{title}** | | **{sum(ln.hours for ln in lines):.1f}** | **${sum(ln.dollars for ln in lines):.0f}** |")
-    guessed = [k for k in asdict(speeds) if k not in measured]
-    out.append(f"\nPrices: {cfg.prices.provider}. " + ("All speeds were measured." if not guessed else
-                                                       f"GUESSED, not measured: {', '.join(guessed)}."))
+    defaults = [k for k in asdict(speeds) if k not in measured]
+    out.append(f"\nPrices: {cfg.prices.provider}. " + ("All speeds were measured." if not defaults else
+                                                       f"Defaults, not measured in this run: {', '.join(defaults)}."))
     return "\n".join(out)
 
 

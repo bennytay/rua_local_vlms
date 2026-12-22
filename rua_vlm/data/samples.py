@@ -73,10 +73,17 @@ def sft_samples(episode: Episode, dropped: Counter | None = None) -> Iterator[Sa
             yield _sample(episode, i)
 
 
-def rollout_samples(episode: Episode) -> Iterator[Sample]:
-    """Every turn, good or bad: the teacher's scores say what it would rather have written."""
+def rollout_samples(episode: Episode, *, max_tokens: int | None = None,
+                    dropped: Counter | None = None) -> Iterator[Sample]:
+    """Every turn, good or bad: the teacher's scores say what it would rather have written.
+    Turns longer than `max_tokens` (prompt + reply) are left out, because training couldn't use them."""
+    dropped = Counter() if dropped is None else dropped
     for i, turn in enumerate(episode.turns):
-        if turn.finish_reason != "length" and turn.reply:
+        if turn.finish_reason == "length" or not turn.reply:
+            dropped["reply cut off or empty"] += 1
+        elif max_tokens and (turn.prompt_tokens or 0) + (turn.completion_tokens or 0) + 1 > max_tokens:  # + EOS
+            dropped["too long to train on"] += 1
+        else:
             yield _sample(episode, i)
 
 

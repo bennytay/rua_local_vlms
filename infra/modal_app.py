@@ -233,17 +233,17 @@ def run_through(confirm: bool = False, cap_hours: float = 3.0):
 
 
 @app.local_entrypoint()
-def teacher(confirm: bool = False, cap_hours: float = 16.0, config: str = MODAL_CONFIG):
+def teacher(confirm: bool = False, cap_hours: float = 3.5, config: str = MODAL_CONFIG):
     _run([("the 27B's training runs and test", "gpu", "teacher.sh", cap_hours)], confirm, config)
 
 
 @app.local_entrypoint()
-def sft(confirm: bool = False, cap_hours: float = 6.0, config: str = MODAL_CONFIG):
+def sft(confirm: bool = False, cap_hours: float = 4.0, config: str = MODAL_CONFIG):
     _run([("SFT", "gpu", "sft.sh", cap_hours)], confirm, config)
 
 
 @app.local_entrypoint()
-def evaluate(evals: str = "", confirm: bool = False, cap_hours: float = 8.0, config: str = MODAL_CONFIG):
+def evaluate(evals: str = "", confirm: bool = False, cap_hours: float = 6.0, config: str = MODAL_CONFIG):
     """evals: space-separated label=checkpoint pairs (default: the untrained and the SFT 2B)."""
     _run([("test the 2B models", "sim", "eval.sh", cap_hours)], confirm, config, {"EVALS": evals} if evals else None)
 

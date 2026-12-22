@@ -7,14 +7,14 @@ from rua_vlm.episodes import EpisodeWriter
 from tests.helpers import episode
 
 
-def test_projection_says_what_is_guessed(tmp_path):
+def test_projection_names_the_speeds_it_did_not_measure(tmp_path):
     cfg = load_config("configs/study.yaml")
     sft, semi_opd = costs.project(cfg, costs.Speeds())
-    assert 10 < sum(ln.dollars for ln in sft) < 60 and 5 < sum(ln.dollars for ln in semi_opd) < 40
+    assert 5 < sum(ln.dollars for ln in sft) < 60 and 5 < sum(ln.dollars for ln in semi_opd) < 40
     speeds = tmp_path / "speeds.json"
     speeds.write_text(json.dumps({"teacher_episodes_per_hour": 30.0}))
     text = costs.render(cfg, *costs.Speeds.load(speeds))
-    assert "GUESSED" in text and "teacher_episodes_per_hour" not in text.split("GUESSED")[1]
+    assert "teacher_episodes_per_hour" not in text.split("Defaults, not measured")[1]
 
 
 def test_measure_reads_what_the_run_through_left(tmp_path):

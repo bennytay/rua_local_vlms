@@ -22,7 +22,7 @@ from rua_vlm.train.teacher import (  # noqa: E402
     scoring_problem,
 )
 from rua_vlm.train.trainer import LoopConfig, Trainer, cosine_lr, sft_loss  # noqa: E402
-from tests.helpers import episode  # noqa: E402
+from tests.helpers import episode, turn  # noqa: E402
 
 
 class ToyLM(torch.nn.Module):
@@ -210,6 +210,20 @@ def test_concurrent_scoring_matches_serial(tmp_path):
     assert peak[0] > 1 and serial["turns"] == parallel["turns"] == 12
     a, b = ({s.key: s.target for s in read_samples(str(tmp_path / d))} for d in "ab")
     assert a == b and len(a) == 12
+
+
+def test_turns_too_long_to_train_on_are_not_scored():
+    """In the first GPU trial, a stuck student's late turns passed 32K tokens and stopped the training."""
+    from collections import Counter
+
+    e = episode(turns=[turn() for _ in range(5)])
+    for i, t in enumerate(e.turns):
+        t.prompt_tokens, t.completion_tokens = 1000 * (i + 1), 99
+    dropped = Counter()
+    kept = list(rollout_samples(e, max_tokens=2100, dropped=dropped))
+    assert [s.turn for s in kept] == [0, 1]
+    assert dropped == {"too long to train on": 3}
+    assert len(list(rollout_samples(e))) == len(e.turns)
 
 
 def test_scoring_problem_flags_a_dead_teacher():
