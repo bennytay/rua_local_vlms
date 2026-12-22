@@ -55,3 +55,12 @@ def test_every_script_named_here_exists(modal_app):
 
     scripts = set(re.findall(r'"(\w+\.sh)"', APP.read_text()))
     assert len(scripts) == 7 and all((APP.parent / "steps" / s).exists() for s in scripts)
+
+
+def test_a_preempted_step_does_not_get_a_new_cap(modal_app, tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(modal_app.time, "time", lambda: clock[0])
+    assert modal_app._hours_left("run", 3.0, tmp_path) == 3.0
+    clock[0] += 2 * 3600
+    assert modal_app._hours_left("run", 3.0, tmp_path) == 1.0
+    assert modal_app._hours_left("another", 3.0, tmp_path) == 3.0

@@ -76,7 +76,7 @@ class Trainer:
         warmup = int(cfg.total_steps * cfg.warmup_ratio) if cfg.warmup_ratio < 1 else int(cfg.warmup_ratio)
         self.model.train()
         acc_stats: dict[str, float] = {}
-        micro, t0, tokens = 0, time.perf_counter(), 0
+        micro, t0, tokens, since_log = 0, time.perf_counter(), 0, 0
         if self.done:
             log.info("%s already finished", self.output / "final")
             return
@@ -99,12 +99,14 @@ class Trainer:
             self.optimizer.step()
             self.optimizer.zero_grad(set_to_none=True)
             self.step += 1
-            if self.step % cfg.log_every == 0:
+            since_log += 1
+            # The first and last steps too, so that even a very short run says how fast it went.
+            if self.step % cfg.log_every == 0 or self.step in (1, cfg.total_steps):
                 dt = time.perf_counter() - t0
                 record = {"step": self.step, "time": time.time(), "samples_seen": self.samples_seen, "lr": lr, "grad_norm": float(norm), "target_tok_per_s": tokens / dt,
-                          **{k: v / cfg.log_every for k, v in acc_stats.items()}}
+                          **{k: v / since_log for k, v in acc_stats.items()}}
                 self._write(record)
-                acc_stats, t0, tokens = {}, time.perf_counter(), 0
+                acc_stats, t0, tokens, since_log = {}, time.perf_counter(), 0, 0
             if cfg.eval_every and self.eval_fn and self.step % cfg.eval_every == 0:
                 self.model.eval()
                 self._write({"step": self.step, **{f"eval/{k}": v for k, v in self.eval_fn().items()}})

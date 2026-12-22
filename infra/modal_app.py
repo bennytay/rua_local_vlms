@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import modal
@@ -98,9 +99,22 @@ def _commit_every(seconds: float, stop: threading.Event) -> None:
             print(f"volume commit failed: {exc}", flush=True)
 
 
-def _run_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
+def _hours_left(run_id: str, cap_hours: float, folder: Path = Path("/vol/logs")) -> float:
+    """What is left of the cap. Modal restarts a preempted call from the beginning on another machine;
+    the first start is kept on the Volume, so the restarts share one cap."""
+    first_start = folder / f"started_{run_id}"
+    if not first_start.exists():
+        first_start.write_text(str(time.time()))
+    return cap_hours - (time.time() - float(first_start.read_text())) / HOUR
+
+
+def _run_step(script: str, env: dict[str, str], cap_hours: float, run_id: str) -> dict:
     """Run infra/steps/<script> with a hard time cap; keep whatever it wrote."""
     _link_volume()
+    cap_hours = _hours_left(run_id, cap_hours)
+    runs.commit()
+    if cap_hours <= 0:
+        return {"script": script, "status": "time cap reached", "hours": 0.0}
     stop = threading.Event()
     threading.Thread(target=_commit_every, args=(300, stop), daemon=True).start()
     start = time.time()
@@ -138,19 +152,19 @@ def _hf_secret() -> list[modal.Secret]:
 
 
 @app.function(image=image, volumes=VOLUMES, timeout=int(24 * HOUR), **MACHINES["gpu"])
-def gpu_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
-    return _run_step(script, env, cap_hours)
+def gpu_step(script: str, env: dict[str, str], cap_hours: float, run_id: str) -> dict:
+    return _run_step(script, env, cap_hours, run_id)
 
 
 @app.function(image=image, volumes=VOLUMES, timeout=int(24 * HOUR), **MACHINES["sim"])
-def sim_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
-    return _run_step(script, env, cap_hours)
+def sim_step(script: str, env: dict[str, str], cap_hours: float, run_id: str) -> dict:
+    return _run_step(script, env, cap_hours, run_id)
 
 
 @app.function(image=image, volumes=VOLUMES, timeout=int(24 * HOUR), **MACHINES["cpu"],
               secrets=_hf_secret())  # the only step that downloads weights
-def cpu_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
-    return _run_step(script, env, cap_hours)
+def cpu_step(script: str, env: dict[str, str], cap_hours: float, run_id: str) -> dict:
+    return _run_step(script, env, cap_hours, run_id)
 
 
 # --- local side: plans, caps and confirmation ----------------------------------------------------
@@ -187,7 +201,7 @@ def _call(machine: str, script: str, env: dict[str, str], cap_hours: float) -> d
     left, result = cap_hours, {}
     while left > 0.05:  # a step longer than one Modal attempt continues (resuming) in the next
         attempt = min(left, MAX_ATTEMPT_HOURS)
-        result = fn.remote(script, env, attempt)
+        result = fn.remote(script, env, attempt, uuid.uuid4().hex)
         print(result)
         left -= result["hours"]
         if result["status"] != "time cap reached" or attempt < MAX_ATTEMPT_HOURS:
