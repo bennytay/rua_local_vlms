@@ -31,7 +31,8 @@ simulator() {
   if [ "${MUJOCO_GL:-egl}" = osmesa ] || ! MUJOCO_GL=egl "$py" -c \
       "import mujoco; c = mujoco.GLContext(64, 64); c.make_current(); c.free()" >/dev/null 2>&1; then
     echo "LIBERO renders on the CPU (OSMesa)" >&2
-    { cat "$env_sh"; echo "export MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa"; } > logs/libero_osmesa.sh
+    # one export per line: the harness reads this file itself, it doesn't run it in a shell
+    { cat "$env_sh"; printf 'export %s=osmesa\n' MUJOCO_GL PYOPENGL_PLATFORM; } > logs/libero_osmesa.sh
     export RUA_LIBERO_ENV=$ROOT/logs/libero_osmesa.sh
   fi
 }

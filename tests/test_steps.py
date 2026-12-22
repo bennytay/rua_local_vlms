@@ -93,3 +93,17 @@ def test_a_crashed_server_fails_the_step_at_once(checkout):
     out = subprocess.run(["bash", "infra/steps/practice.sh"], cwd=checkout, capture_output=True, text=True, timeout=60)
     assert out.returncode != 0 and "out of memory" in out.stderr
     assert not any(c.startswith("rua") for c in (checkout / "calls.txt").read_text().splitlines())
+
+
+def test_cpu_rendering_settings_reach_the_simulator(checkout):
+    try:
+        from rua_vlm.robot import harness  # noqa: F401
+    except ImportError as exc:
+        pytest.skip(str(exc))
+    from rua_harness.benches.session import read_env_file
+
+    (checkout / "third_party/Fast-RUA/harness/.bench-data/libero-pro/env.sh").write_text(
+        "export MUJOCO_GL=egl\nexport PYOPENGL_PLATFORM=egl\n")
+    _run(checkout, "practice", MUJOCO_GL="osmesa")
+    env = read_env_file(checkout / "logs/libero_osmesa.sh")
+    assert env["MUJOCO_GL"] == env["PYOPENGL_PLATFORM"] == "osmesa"
