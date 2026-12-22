@@ -45,14 +45,16 @@ CAN_SAVE=1
 "${SYNC[@]}" down
 
 echo "=== installs"
+# All at once; the first to fail ends the pod. Their logs are saved with the results.
 [ -f logs/installed ] || {
-  "${SYNC[@]}" weights > logs/download.log 2>&1 & WEIGHTS=$!   # 57 GB; the installs take about as long
-  bash infra/setup_gpu.sh
-  echo "=== simulator"
-  bash infra/setup_sim.sh
-  wait $WEIGHTS || { tail -5 logs/download.log >&2; exit 1; }
+  bash infra/setup_gpu.sh > logs/install_gpu.log 2>&1 &
+  bash infra/setup_sim.sh > logs/install_sim.log 2>&1 &
+  "${SYNC[@]}" weights > logs/download.log 2>&1 &   # 57 GB
+  for _ in 1 2 3; do
+    wait -n || { tail -n 40 logs/install_gpu.log logs/install_sim.log logs/download.log >&2; exit 1; }
+  done
   touch logs/installed
-} 2>&1 | tee -a logs/installs.log   # saved with the results, as the pod's own log can be lost when it stops
+}
 
 while sleep "$SAVE_EVERY" >/dev/null 2>&1; do "${SYNC[@]}" up || echo "saving failed; trying again later"; done & SAVER=$!
 LEFT=$(( $(awk "BEGIN {printf \"%d\", $MAX_HOURS * 3600}") - ($(date +%s) - START) ))
