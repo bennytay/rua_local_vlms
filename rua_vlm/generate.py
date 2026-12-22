@@ -1,20 +1,23 @@
-"""Text generators: rendered prompt text + images in, sampled completion out.
+"""Text generators: prompt text + images in, sampled reply out.
 
-| generator          | where                      | notes                                              |
-|--------------------|----------------------------|----------------------------------------------------|
-| SGLangGenerator    | cloud GPUs (student, teacher) | `/generate` with raw text and base64 images         |
-| MLXGenerator       | the M2 Air                 | in-process mlx-vlm, bf16 / 8-bit / 4-bit weights    |
-| HFGenerator        | anywhere with torch        | slow reference; tests and debugging                |
+| spec                     | where                          | notes                                    |
+|--------------------------|--------------------------------|------------------------------------------|
+| `sglang:http://host:port`| cloud GPUs, teacher or student | `/generate` with raw text                |
+| `mlx:/path/to/model`     | the Mac                        | in-process mlx-vlm                       |
+| `hf:/path/or/hub-id`     | anywhere with torch            | slow reference                           |
+| `script:/path/to/file.py`| tests                          | the file's cells (split at `# %%`), one a turn |
 
-All return a `Generation`; `ModelPolicy` (rua_vlm.policies.model) turns it into a tool call.
+Specs are strings so worker processes can build the generator themselves.
 """
 
 from __future__ import annotations
 
-import base64
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
+
+from .render import EOS, image_data_uri
 
 
 @dataclass
@@ -24,7 +27,7 @@ class Sampling:
     top_k: int = 20
     max_new_tokens: int = 4096
     seed: int | None = None
-    stop: tuple[str, ...] = ("<|im_end|>",)
+    stop: tuple[str, ...] = (EOS,)
 
 
 @dataclass
@@ -38,11 +41,17 @@ class Generation:
 
 
 class Generator(Protocol):
+    """Called from one thread at a time. A failed request raises; the caller decides on retries."""
+
     def generate(self, text: str, images: list[bytes], sampling: Sampling) -> Generation: ...
 
 
+class PromptRefused(Exception):
+    """The server will never answer this prompt (longer than its context); retrying is useless."""
+
+
 class SGLangGenerator:
-    """SGLang's native `/generate`: exact prompt text, images as base64 PNG, no server-side template."""
+    """SGLang's native `/generate`: exact prompt text, no server-side template."""
 
     def __init__(self, url: str, timeout: float = 1200.0):
         import httpx
@@ -58,9 +67,11 @@ class SGLangGenerator:
             params["sampling_seed"] = sampling.seed
         body = {"text": text, "sampling_params": params}
         if images:
-            body["image_data"] = ["data:image/png;base64," + base64.b64encode(b).decode() for b in images]
+            body["image_data"] = [image_data_uri(b) for b in images]
         start = time.perf_counter()
         r = self.client.post(self.url + "/generate", json=body)
+        if r.status_code == 400:
+            raise PromptRefused(r.text[:500])
         r.raise_for_status()
         out = r.json()
         meta = out.get("meta_info", {})
@@ -144,3 +155,36 @@ class HFGenerator:
         return Generation(text=text_out, prompt_tokens=n_prompt, completion_tokens=int(new.shape[0]),
                           latency_s=time.perf_counter() - start,
                           finish_reason="length" if new.shape[0] >= sampling.max_new_tokens else "stop")
+
+
+class ScriptGenerator:
+    """Replays a file of cells as if a model had written them, then calls finish."""
+
+    def __init__(self, path: str):
+        cells = Path(path).read_text().split("# %%")
+        self.cells = [body for c in cells if (body := c.partition("\n")[2].strip("\n"))]
+        self.turn = 0
+
+    def generate(self, text: str, images: list[bytes], sampling: Sampling) -> Generation:
+        if self.turn < len(self.cells):
+            call = f"<function=python>\n<parameter=code>\n{self.cells[self.turn]}\n</parameter>\n</function>"
+        else:
+            call = ("<function=finish>\n<parameter=status>\nkeep_partial\n</parameter>\n"
+                    "<parameter=summary>\nscript done\n</parameter>\n</function>")
+        self.turn += 1
+        return Generation(text=f"<tool_call>\n{call}\n</tool_call>", finish_reason="stop")
+
+
+def make_generator(spec: str) -> Generator:
+    kind, _, target = spec.partition(":")
+    if kind == "sglang":
+        return SGLangGenerator(target)
+    if kind == "mlx":
+        return MLXGenerator(target)
+    if kind == "script":
+        return ScriptGenerator(target)
+    if kind == "hf":
+        from .train.modeling import load_student
+
+        return HFGenerator(*load_student(target))
+    raise ValueError(f"unknown model spec {spec!r}: use sglang:, mlx:, hf: or script:")

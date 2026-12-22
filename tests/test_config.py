@@ -1,13 +1,15 @@
+from pathlib import Path
+
 import pytest
 
-from rua_vlm.config import load_config
+from rua_vlm.config import StudyConfig, load_config
+
+CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 
 
-def test_defaults_and_overrides(tmp_path):
-    cfg = load_config(None, ["context.keep_observations=2", "eval.env_seeds=[0]", "sft.lr=3e-5"])
-    assert cfg.context.keep_observations == 2
-    assert cfg.eval.env_seeds == (0,)
-    assert cfg.sft.lr == pytest.approx(3e-5)
+def test_overrides():
+    cfg = load_config(None, ["play.workers=2", "sft.lr=3e-5", "mac.precisions=[4bit]"])
+    assert cfg.play.workers == 2 and cfg.sft.lr == pytest.approx(3e-5) and cfg.mac.precisions == ("4bit",)
 
 
 def test_inherit_and_unknown_keys(tmp_path):
@@ -20,8 +22,14 @@ def test_inherit_and_unknown_keys(tmp_path):
         load_config(tmp_path / "bad.yaml")
 
 
-def test_repo_configs_load():
-    from pathlib import Path
+def test_the_study_file_agrees_with_the_defaults():
+    # study.yaml repeats defaults for readers; a silent difference would be confusing.
+    assert load_config(CONFIGS / "study.yaml") == StudyConfig()
 
-    for path in Path(__file__).resolve().parents[1].glob("configs/*.yaml"):
-        load_config(path)
+
+def test_the_run_through_never_writes_where_the_real_run_does():
+    smoke, study = load_config(CONFIGS / "smoke.yaml"), load_config(CONFIGS / "study.yaml")
+    for section, names in {"collect": ["output"], "sft": ["samples", "output"], "eval": ["output"],
+                           "distill": ["practice", "scored", "output"]}.items():
+        for name in names:
+            assert getattr(getattr(smoke, section), name) != getattr(getattr(study, section), name)

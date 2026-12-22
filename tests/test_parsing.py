@@ -1,29 +1,31 @@
-from rua_vlm.chat import bare_tool_name
-from rua_vlm.parsing import parse_output
+from rua_vlm.parsing import parse_reply
+from tests.helpers import TOOLS, python_call
 
 
-def test_xml_tool_call_with_open_think():
-    text = ("I see the bowl on the left.\n</think>\n\n<tool_call>\n<function=move_to>\n<parameter=eef_position>\n"
-            "[0.45, 0.02, 0.2]\n</parameter>\n</function>\n</tool_call>")
-    out = parse_output(text)
-    assert out.reasoning == "I see the bowl on the left."
-    assert out.format == "xml" and not out.malformed
-    assert out.tool_calls[0]["function"] == {"name": "move_to", "arguments": {"eef_position": [0.45, 0.02, 0.2]}}
+def test_a_script_comes_back_exactly_as_written():
+    code = "if True:\n    print('hi')\n\n\nx = [1, 2]"
+    out = parse_reply("I see it." + python_call(code), TOOLS)
+    assert out.calls == [("python", {"code": code})]
+    assert out.content == "I see it." and not out.errors
 
 
-def test_json_fallback_and_namespace():
-    out = parse_output('<think>x</think><tool_call>{"name": "mcp__robot__set_gripper", "arguments": {"gripper": "open"}}</tool_call>')
-    assert out.format == "json"
-    assert out.tool_calls[0]["function"]["name"] == "set_gripper"
+def test_code_that_looks_like_json_stays_text():
+    for code in ("1", "[1, 2]", '"done"', "  indented"):
+        assert parse_reply(python_call(code), TOOLS).calls == [("python", {"code": code})]
 
 
-def test_malformed_and_plain_text():
-    assert parse_output("<tool_call>{not json</tool_call>").malformed
-    out = parse_output("The task is done.")
-    assert out.tool_calls == [] and out.content == "The task is done."
+def test_a_cut_off_script_is_not_run():
+    text = python_call("robot.goto((0.5, 0, 0.1))\nrobot.gripper('close')")
+    out = parse_reply(text[: text.index("gripper")], TOOLS)
+    assert out.calls == [] and out.errors == ["tool call 1 is cut off"]
 
 
-def test_bare_tool_name():
-    assert bare_tool_name("mcp__robot__move_to") == "move_to"
-    assert bare_tool_name("robot.init") == "init"
-    assert bare_tool_name("move_by") == "move_by"
+def test_malformed_call_and_plain_text():
+    assert parse_reply("<tool_call>{}</tool_call>", TOOLS).errors == ["tool call 1 is malformed"]
+    out = parse_reply("The bowl is on the plate.", TOOLS)
+    assert out.calls == [] and not out.errors and out.content == "The bowl is on the plate."
+
+
+def test_thinking_is_split_off():
+    out = parse_reply("<think>\nhm\n</think>\n\nok" + python_call("1"), TOOLS)
+    assert out.reasoning == "hm" and out.content == "ok" and len(out.calls) == 1

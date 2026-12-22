@@ -1,8 +1,7 @@
-"""Turn `Sample`s into model inputs with a loss mask on the target turn only.
+"""Turn `Sample`s into model inputs with a loss mask on the reply only.
 
-The processor expands each image placeholder into the model's image tokens, so the prompt length
-in tokens is only known after processing. We process the prompt alone and the prompt+target, and
-check the first is a prefix of the second: that guarantees the mask covers exactly the target.
+The processor turns the prompt into tokens (it expands each image placeholder), then the reply's own
+tokens are appended. That is how the server saw them too: prompt first, reply sampled after it.
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ import logging
 from dataclasses import dataclass
 
 from ..data.samples import Sample
-from ..render import PromptRenderer, image_list, raw_target
 
 log = logging.getLogger(__name__)
 IGNORE = -100
@@ -32,46 +30,36 @@ class Encoded:
 
 
 class SampleEncoder:
-    def __init__(self, processor, renderer: PromptRenderer, tools: list[dict] | None, *, max_seq_len: int = 8192):
+    def __init__(self, processor, *, max_seq_len: int):
         self.processor = processor
-        self.renderer = renderer
-        self.tools = tools
         self.max_seq_len = max_seq_len
         self.skipped = 0
         self.misaligned = 0
 
-    def texts(self, sample: Sample) -> tuple[str, str]:
-        if sample.target_text is not None:
-            return self.renderer.render(sample.prompt, self.tools), raw_target(sample.target_text, self.renderer.eos_text)
-        return self.renderer.split_target(sample.prompt, sample.target, self.tools)
-
     def encode(self, sample: Sample) -> Encoded | None:
         from PIL import Image
 
-        head, target = self.texts(sample)
-        pil = [Image.open(io.BytesIO(b)).convert("RGB") for b in image_list(sample.prompt, sample.images)]
+        pil = [Image.open(io.BytesIO(b)).convert("RGB") for b in sample.images]
         kwargs = {"images": pil} if pil else {}
-        full = self.processor(text=[head + target], return_tensors="pt", **kwargs)
-        ids = full["input_ids"][0].tolist()
-        head_ids = self.processor(text=[head], return_tensors="pt", **kwargs)["input_ids"][0].tolist()
-        if ids[: len(head_ids)] != head_ids:
-            raise ValueError(f"{sample.key}: prompt tokens are not a prefix of prompt+target tokens")
-        if len(ids) > self.max_seq_len:
+        prompt = self.processor(text=[sample.prompt], return_tensors="pt", **kwargs)
+        prompt_ids = prompt["input_ids"][0].tolist()
+        target = self.processor.tokenizer(sample.target, add_special_tokens=False)["input_ids"]
+        n = len(prompt_ids) + len(target)
+        if n > self.max_seq_len:
             self.skipped += 1
-            log.debug("skip %s: %d tokens > %d", sample.key, len(ids), self.max_seq_len)
+            log.debug("skip %s: %d tokens > %d", sample.key, n, self.max_seq_len)
             return None
-        start = len(head_ids)
-        if sample.teacher is not None and list(sample.teacher["target_ids"]) != ids[start:]:
-            # Teacher and student tokenised the sampled text differently: no aligned signal.
+        if sample.teacher is not None and list(sample.teacher["target_ids"]) != target:
+            # Teacher and student tokenised the reply differently: no aligned signal.
             self.misaligned += 1
             log.debug("skip %s: teacher/student target tokens differ", sample.key)
             return None
-        labels = [IGNORE] * start + ids[start:]
-        vision = {k: v for k, v in full.items() if k not in ("input_ids", "attention_mask", "token_type_ids",
-                                                             "mm_token_type_ids")}
-        mm = full.get("mm_token_type_ids")
-        mm = mm[0].tolist() if mm is not None else None
-        return Encoded(sample.key, ids, labels, start, vision, sample.teacher, mm)
+        vision = {k: v for k, v in prompt.items() if k not in ("input_ids", "attention_mask", "token_type_ids",
+                                                               "mm_token_type_ids")}
+        mm = prompt.get("mm_token_type_ids")
+        mm = mm[0].tolist() + [0] * len(target) if mm is not None else None
+        return Encoded(sample.key, prompt_ids + target, [IGNORE] * len(prompt_ids) + target, len(prompt_ids),
+                       vision, sample.teacher, mm)
 
 
 def collate(batch: list[Encoded], pad_id: int):

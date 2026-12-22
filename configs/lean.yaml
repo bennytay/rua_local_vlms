@@ -1,6 +1,0 @@
-# Cheaper variant of the study: evaluate each model once on LIBERO's 500 standard starts per
-# benchmark (env seed 0) instead of three times. Training-seed variation (3 Semi-OPD seeds) still
-# gives error bars; per-benchmark CIs widen by about 1.7x. Everything else is unchanged.
-inherit: study.yaml
-eval:
-  env_seeds: [0]

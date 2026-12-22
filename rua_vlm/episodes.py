@@ -1,9 +1,10 @@
-"""Episodes on disk: Parquet shards with the same layout as Neso-18K.
+"""Episodes on disk: Parquet shards, one row per episode.
 
-Columns: `id` (str), `messages` (JSON str, see rua_vlm.chat), `images` (list of PNG bytes,
-in dialogue order) and `meta` (JSON str: source, suite, task, init_state, success, timings, ...).
-Converted Neso-18K data, student rollouts and eval runs all use it, so every reader
-(SFT, scoring, summaries) handles all of them.
+A turn keeps the prompt text and images the model was given and the text it wrote back, verbatim.
+That is all SFT, teacher scoring and the Mac benchmark need, so none of them rebuilds a prompt.
+Prompts repeat a lot from turn to turn, which zstd removes; images are stored once per episode.
+
+Columns: `id`, `turns` (JSON), `images` (list of JPEG bytes), `meta` (JSON: spec, success, ...).
 """
 
 from __future__ import annotations
@@ -12,28 +13,40 @@ import glob
 import json
 import os
 import time
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .chat import Message
-
 SCHEMA = pa.schema([
     ("id", pa.string()),
-    ("messages", pa.string()),
+    ("turns", pa.string()),
     ("images", pa.list_(pa.binary())),
     ("meta", pa.string()),
 ])
 
 
 @dataclass
+class Turn:
+    prompt: str  # rendered text, up to where the reply starts
+    images: list[int]  # the prompt's images, in placeholder order, as indices into Episode.images
+    reply: str  # what the model wrote, without the end-of-turn token
+    calls: list[str] = field(default_factory=list)  # names of the tools it called
+    code: str | None = None  # the script, when the turn is exactly one `python` call
+    error: str | None = None  # why the script failed, or why no call could be read
+    finish_reason: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    latency_s: float | None = None
+
+
+@dataclass
 class Episode:
     id: str
-    messages: list[Message]
+    turns: list[Turn]
     images: list[bytes] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
 
@@ -41,47 +54,17 @@ class Episode:
     def success(self) -> bool:
         return bool(self.meta.get("success"))
 
-    @property
-    def instruction(self) -> str:
-        return str(self.meta.get("instruction", ""))
+    def turn_images(self, turn: Turn) -> list[bytes]:
+        return [self.images[i] for i in turn.images]
 
     def to_row(self) -> dict:
-        return {
-            "id": self.id,
-            "messages": json.dumps(self.messages, ensure_ascii=False),
-            "images": list(self.images),
-            "meta": json.dumps(self.meta, ensure_ascii=False, default=_json_default),
-        }
+        return {"id": self.id, "turns": json.dumps([asdict(t) for t in self.turns], ensure_ascii=False),
+                "images": self.images, "meta": json.dumps(self.meta, ensure_ascii=False)}
 
     @classmethod
     def from_row(cls, row: dict) -> Episode:
-        images = [_image_bytes(x) for x in (row.get("images") or [])]
-        meta = row.get("meta")
-        return cls(
-            id=str(row["id"]),
-            messages=json.loads(row["messages"]) if isinstance(row["messages"], str) else row["messages"],
-            images=images,
-            meta=json.loads(meta) if isinstance(meta, str) and meta else (meta or {}),
-        )
-
-
-def _json_default(value: Any) -> Any:
-    if hasattr(value, "tolist"):
-        return value.tolist()
-    if hasattr(value, "item"):
-        return value.item()
-    raise TypeError(f"Not JSON serializable: {type(value).__name__}")
-
-
-def _image_bytes(value: Any) -> bytes:
-    """Accept raw bytes or the HF `Image` feature's {"bytes": ..., "path": ...} struct."""
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return bytes(value)
-    if isinstance(value, dict) and value.get("bytes") is not None:
-        return bytes(value["bytes"])
-    if isinstance(value, dict) and value.get("path"):
-        return Path(value["path"]).read_bytes()
-    raise TypeError(f"Unsupported image cell: {type(value).__name__}")
+        return cls(row["id"], [Turn(**t) for t in json.loads(row["turns"])], row.get("images") or [],
+                   json.loads(row["meta"]))
 
 
 def shard_paths(path: str | os.PathLike | list | tuple) -> list[str]:
@@ -98,23 +81,12 @@ def shard_paths(path: str | os.PathLike | list | tuple) -> list[str]:
     return files
 
 
-def read_episodes(path: str | os.PathLike, *, with_images: bool = True, ids: set[str] | None = None,
-                  batch_size: int = 16) -> Iterator[Episode]:
-    """Stream episodes without loading whole shards (Neso-18K is ~45 GB)."""
-    columns = ["id", "messages", "images", "meta"]
+def read_episodes(path: str | os.PathLike | list, *, with_images: bool = True) -> Iterator[Episode]:
+    """Stream episodes without loading whole shards."""
+    columns = [c for c in SCHEMA.names if with_images or c != "images"]
     for file in shard_paths(path):
-        pf = pq.ParquetFile(file)
-        names = set(pf.schema_arrow.names)
-        wanted = [c for c in columns if c in names and (with_images or c != "images")]
-        for batch in pf.iter_batches(columns=wanted, batch_size=batch_size):
-            for row in batch.to_pylist():
-                if ids is not None and str(row["id"]) not in ids:
-                    continue
-                yield Episode.from_row(row)
-
-
-def count_episodes(path: str | os.PathLike) -> int:
-    return sum(pq.ParquetFile(f).metadata.num_rows for f in shard_paths(path))
+        for batch in pq.ParquetFile(file).iter_batches(columns=columns, batch_size=16):
+            yield from map(Episode.from_row, batch.to_pylist())
 
 
 class EpisodeWriter:
@@ -150,10 +122,6 @@ class EpisodeWriter:
         if len(self._buffer) >= self.shard_size or too_old:
             self.flush()
 
-    def write_all(self, episodes: Iterable[Episode]) -> None:
-        for e in episodes:
-            self.write(e)
-
     def flush(self) -> None:
         if not self._buffer:
             return
@@ -177,7 +145,7 @@ class EpisodeWriter:
 
 
 def read_metas(path: str | os.PathLike) -> Iterator[dict]:
-    """Episode metadata only (fast: no messages or images), each with its `id`."""
+    """Episode metadata only (fast: no turns or images), each with its `id`."""
     for file in shard_paths(path):
         table = pq.read_table(file, columns=["id", "meta"])
         for eid, meta in zip(table.column("id").to_pylist(), table.column("meta").to_pylist()):

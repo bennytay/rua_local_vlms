@@ -1,17 +1,15 @@
-"""Parse raw model text into reasoning, visible content and tool calls.
+"""Raw model text -> visible content and tool calls, in Qwen3.5/3.8's XML form.
 
-Servers with a tool parser (vLLM `--tool-call-parser qwen3_coder`, SGLang) return structured
-calls, so this is used for raw completions: MLX on the Mac, HF generate, and checking a server's
-parse. Qwen3.5/3.8 emit the XML form; JSON (hermes) is accepted as a fallback and flagged.
-
-    <think>...</think>
     text<tool_call>
-    <function=move_to>
-    <parameter=eef_position>
-    [0.45, 0.02, 0.2]
+    <function=python>
+    <parameter=code>
+    m = robot.find('agentview', 'black bowl')
     </parameter>
     </function>
     </tool_call>
+
+A call that was cut off or can't be read is reported as an error and never run: half a script could
+still move the robot.
 """
 
 from __future__ import annotations
@@ -20,68 +18,53 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from .chat import bare_tool_name
-
-_THINK = re.compile(r"<think>(.*?)</think>", re.S)
-_TOOL_BLOCK = re.compile(r"<tool_call>(.*?)(?:</tool_call>|$)", re.S)
-_FUNCTION = re.compile(r"<function=([^>\s]+)>(.*?)(?:</function>|$)", re.S)
-_PARAM = re.compile(r"<parameter=([^>\s]+)>(.*?)(?:</parameter>|(?=<parameter=)|$)", re.S)
+_THINK = re.compile(r"^\s*(?:<think>)?(.*?)</think>", re.S)
+_BLOCK = re.compile(r"<tool_call>(.*?)(</tool_call>|$)", re.S)
+_FUNCTION = re.compile(r"<function=([^>\s]+)>(.*)</function>", re.S)
+_PARAM = re.compile(r"<parameter=([^>\s]+)>(.*?)</parameter>", re.S)
 
 
 @dataclass
-class ParsedTurn:
-    reasoning: str = ""
+class ParsedReply:
     content: str = ""
-    tool_calls: list[dict] = field(default_factory=list)
-    format: str = "none"  # "xml", "json", "none"
+    reasoning: str = ""
+    calls: list[tuple[str, dict]] = field(default_factory=list)  # (tool name, arguments)
     errors: list[str] = field(default_factory=list)
 
-    @property
-    def malformed(self) -> bool:
-        return bool(self.errors)
+
+def _string_params(tools: list[dict]) -> dict[str, set[str]]:
+    out = {}
+    for tool in tools:
+        fn = tool["function"]
+        out[fn["name"]] = {k for k, v in fn["parameters"].get("properties", {}).items() if v.get("type") == "string"}
+    return out
 
 
-def _value(raw: str):
-    raw = raw.strip()
+def _value(raw: str, is_string: bool):
+    # The template puts one newline on each side of a value; anything more belongs to the value
+    # (a script's first line may be indented).
+    raw = raw.removeprefix("\n").removesuffix("\n")
+    if is_string:
+        return raw
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
         return raw
 
 
-def split_reasoning(text: str) -> tuple[str, str]:
-    """Separate thinking from the rest; handles a template that already opened <think>."""
-    if "</think>" in text and "<think>" not in text.split("</think>", 1)[0]:
-        reasoning, rest = text.split("</think>", 1)
-        return reasoning.strip(), rest
-    thoughts = _THINK.findall(text)
-    return "\n".join(t.strip() for t in thoughts), _THINK.sub("", text)
-
-
-def parse_output(text: str) -> ParsedTurn:
-    reasoning, rest = split_reasoning(text)
-    out = ParsedTurn(reasoning=reasoning)
-    blocks = _TOOL_BLOCK.findall(rest)
-    out.content = _TOOL_BLOCK.sub("", rest).strip()
-    for i, block in enumerate(blocks):
-        call_id = f"call_{i}"
-        fn = _FUNCTION.search(block)
-        if fn:
-            out.format = "xml"
-            args = {name: _value(v) for name, v in _PARAM.findall(fn.group(2))}
-            out.tool_calls.append({"id": call_id, "type": "function",
-                                   "function": {"name": bare_tool_name(fn.group(1)), "arguments": args}})
-            if "</function>" not in block:
-                out.errors.append(f"{call_id}: unterminated <function>")
+def parse_reply(text: str, tools: list[dict]) -> ParsedReply:
+    out = ParsedReply()
+    thought = _THINK.match(text)
+    if thought:
+        out.reasoning, text = thought.group(1).strip(), text[thought.end():]
+    strings = _string_params(tools)
+    for n, (block, closed) in enumerate(_BLOCK.findall(text), 1):
+        found = _FUNCTION.search(block)
+        if not closed or not found:
+            out.errors.append(f"tool call {n} is {'malformed' if closed else 'cut off'}")
             continue
-        try:
-            obj = json.loads(block.strip())
-            args = obj.get("arguments", obj.get("parameters", {}))
-            if isinstance(args, str):
-                args = json.loads(args)
-            out.format = "json"
-            out.tool_calls.append({"id": call_id, "type": "function",
-                                   "function": {"name": bare_tool_name(obj["name"]), "arguments": args}})
-        except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as exc:
-            out.errors.append(f"{call_id}: unparseable tool call ({type(exc).__name__})")
+        name, body = found.groups()
+        known = strings.get(name, set())
+        out.calls.append((name, {k: _value(v, k in known) for k, v in _PARAM.findall(body)}))
+    out.content = _BLOCK.sub("", text).strip()
     return out

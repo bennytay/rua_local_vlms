@@ -1,98 +1,31 @@
-"""Teacher scoring for Semi-OPD: Neso-27B's top-k next-token distribution on the student's tokens.
+"""Teacher scoring for Semi-OPD: Fast-RUA-27B's top-k next-token distribution on the student's replies.
 
-For each student rollout turn we build the teacher's own context (Codex prefix + Neso's task
-message + the episode so far, with every image, as Neso-27B was trained), append the student's
-sampled text verbatim, and ask the teacher for top-k log-probabilities at each of those tokens.
-That is prefill only: no generation, `max_new_tokens=1`. Turns of one episode share their prefix,
-so SGLang's radix cache makes turn t+1 cost little more than its new tokens. Episodes are scored
-concurrently (`concurrency` requests in flight, so the server can batch them) while each episode's
-turns go in order, which keeps those prefix-cache hits.
+For every turn of a practice run the teacher reads the same prompt the student had, followed by what
+the student wrote, and reports its top-k log-probabilities at each of those tokens. That is prefill
+only, no generation. Turns of one episode share most of their prompt, so SGLang's prefix cache makes
+each turn cost little more than its new tokens; an episode's turns therefore go in order, while
+several episodes are in flight at once so the server can batch them.
 
-Output: scored sample shards (rua_vlm.data.samples) whose `teacher` field holds the arrays the
-distillation loss needs. Token alignment between teacher and student is checked downstream.
-
-Backends: `SGLangScorer` (the A100 machine) and `HFScorer` (reference implementation, tests).
+Output: sample shards (rua_vlm.data.samples) whose `teacher` field holds what the loss needs.
 """
 
 from __future__ import annotations
 
-import base64
 import io
-import json
 import logging
 import math
-import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..chat import Message
-from ..context import ContextBuilder
-from ..data.samples import Sample, dataset_rollout_samples, rollout_samples, write_samples
+from ..data.samples import Sample, rollout_samples, write_samples
 from ..episodes import Episode, read_episodes
-from ..render import PromptRenderer, image_list, raw_target
+from ..render import PromptRenderer, image_data_uri
 
 log = logging.getLogger(__name__)
-
-NESO_TASK_TEMPLATE = ("Connect to the configured MCP server `robot` and use its tools to control the robot "
-                      "and complete this task:\n{task}")
-
-
-# --- the teacher's context ---------------------------------------------------------------------
-
-@dataclass
-class TeacherContext:
-    """How Neso-27B saw an episode: Codex prefix, Neso's task message, full history, Neso tools."""
-
-    prefix: list[Message]
-    task_template: str
-    tools: list[dict]
-    tool_prefix: str = ""  # Codex MCP namespace, re-added to tool names (e.g. "mcp__robot__")
-    window: ContextBuilder | None = None  # None = full history (default)
-
-    @classmethod
-    def load(cls, prefix_file: str | Path | None, *, window: ContextBuilder | None = None) -> TeacherContext:
-        from ..tools import neso_tools
-
-        prefix, template, tool_prefix = [], NESO_TASK_TEMPLATE, ""
-        if prefix_file and Path(prefix_file).exists():
-            data = json.loads(Path(prefix_file).read_text())
-            prefix = data.get("messages", [])
-            tool_prefix = data.get("tool_prefix", "")
-            task_message, instruction = data.get("task_message"), data.get("instruction")
-            if task_message and instruction and instruction in task_message:
-                template = task_message.replace(instruction, "{task}")
-        tools = neso_tools()
-        for t in tools:
-            t["function"]["name"] = tool_prefix + t["function"]["name"]
-        return cls(prefix, template, tools, tool_prefix, window)
-
-    def build(self, instruction: str, body: list[Message]) -> list[Message]:
-        """Same interface as ContextBuilder.build, so Neso-27B can play episodes in our loop."""
-        return self.messages(instruction, body)
-
-    def messages(self, instruction: str, body: list[Message]) -> list[Message]:
-        if self.window is not None:
-            history = self.window.build(instruction, body)[2:]
-        else:
-            history = [{k: v for k, v in m.items() if k != "raw"} for m in body]
-        if self.tool_prefix:
-            history = [_prefix_tools(m, self.tool_prefix) for m in history]
-        return [*self.prefix, {"role": "user", "content": self.task_template.format(task=instruction)}, *history]
-
-
-def _prefix_tools(message: Message, prefix: str) -> Message:
-    if message.get("role") == "assistant" and message.get("tool_calls"):
-        message = dict(message)
-        message["tool_calls"] = [{**c, "function": {**c["function"], "name": prefix + c["function"]["name"]}}
-                                 for c in message["tool_calls"]]
-    elif message.get("role") == "tool" and message.get("name"):
-        message = {**message, "name": prefix + message["name"]}
-    return message
 
 
 # --- scorers -----------------------------------------------------------------------------------
@@ -161,7 +94,7 @@ class SGLangScorer:
             "return_logprob": True, "logprob_start_len": start, "top_logprobs_num": self.k,
         }
         if images:
-            body["image_data"] = ["data:image/png;base64," + base64.b64encode(b).decode() for b in images]
+            body["image_data"] = [image_data_uri(b) for b in images]
         r = self.client.post(self.url + "/generate", json=body)
         r.raise_for_status()
         meta = r.json()["meta_info"]
@@ -191,18 +124,20 @@ class HFScorer:
 
         pil = [Image.open(io.BytesIO(b)).convert("RGB") for b in images]
         kwargs = {"images": pil} if pil else {}
-        full = self.processor(text=[prompt + target], return_tensors="pt", **kwargs)
-        head = self.processor(text=[prompt], return_tensors="pt", **kwargs)["input_ids"][0]
-        ids = full["input_ids"][0]
-        if not torch.equal(ids[: len(head)], head):
-            raise ValueError("teacher tokenization of prompt is not a prefix of prompt+target")
-        n = len(ids) - len(head)
+        head = self.processor(text=[prompt], return_tensors="pt", **kwargs)
+        ids = self.processor.tokenizer(target, add_special_tokens=False, return_tensors="pt")["input_ids"]
+        full = {**head, "input_ids": torch.cat([head["input_ids"], ids], dim=1)}
+        full["attention_mask"] = torch.ones_like(full["input_ids"])
+        if "mm_token_type_ids" in head:
+            full["mm_token_type_ids"] = torch.cat([head["mm_token_type_ids"], torch.zeros_like(ids)], dim=1)
+        ids = ids[0]
+        n = len(ids)
         device = next(self.model.parameters()).device
         with torch.no_grad():
             logits = self.model(**{k: v.to(device) for k, v in full.items()}, logits_to_keep=n + 1).logits[0, :-1]
         logp = torch.log_softmax(logits.float(), dim=-1)
         top = logp.topk(self.k, dim=-1)
-        target_ids = ids[len(head):].to(device)
+        target_ids = ids.to(device)
         return Scored(
             target_ids=target_ids.cpu().numpy(),
             topk_ids=top.indices.cpu().numpy(),
@@ -213,78 +148,50 @@ class HFScorer:
 
 # --- the scoring job -----------------------------------------------------------------------------
 
-def select_episodes(episodes: list[Episode], success_fraction: float, seed: int) -> list[Episode]:
-    """All failures, plus `success_fraction` of successes (Apple: teacher signal on successes is
-    mostly noise; trial 0.3 in the overlap step, keep it only if it doesn't hurt)."""
-    rng = random.Random(seed)
-    return [e for e in episodes if not e.success or rng.random() < success_fraction]
+def score_rollouts(episodes_dir: str, output: str, *, scorer, concurrency: int = 1, seed: int = 0) -> dict:
+    """Score every turn of the practice runs and write scored sample shards.
 
-
-def score_rollouts(episodes_dir: str, output: str, *, scorer, teacher_renderer: PromptRenderer,
-                   teacher: TeacherContext, student_builder: ContextBuilder, success_fraction: float = 1.0,
-                   seed: int = 0, limit: int | None = None, skip: int = 0, turns_per_episode: int = 0,
-                   concurrency: int = 1, dataset_targets=None) -> dict:
-    """Score the chosen turns of the selected rollouts and write scored sample shards.
-
-    `concurrency` episodes are in flight at once (1 for HFScorer). Each episode's turns go in order so
-    each extends the previous one's cached prefix; but the server's prefix cache must hold every
-    in-flight episode's history (tens of thousands of tokens each, as the teacher sees full history),
-    so too many episodes in flight evict each other and every turn re-prefills its whole history.
-    `prompt_tokens` / `cached_tokens` in the stats show which regime a run was in.
+    The server's prefix cache must hold the history of all `concurrency` episodes; with too many they
+    evict each other and every turn is prefilled from scratch. `cache_hit_rate` shows which it was.
     """
-    episodes = list(read_episodes(episodes_dir))[skip:None if limit is None else skip + limit]
-    chosen = select_episodes(episodes, success_fraction, seed)
-    rng = random.Random(seed)
-    # Turn choice is fixed up front, so results don't depend on thread timing.
-    plan = []
-    for e in chosen:
-        # dataset_targets: (student renderer, tools) to score dataset episodes, which have no sampled text
-        found = (rollout_samples(e, student_builder) if dataset_targets is None
-                 else dataset_rollout_samples(e, student_builder, *dataset_targets))
-        by_turn = {s.turn: s for s in found}
-        turns = sorted(by_turn)
-        if 0 < turns_per_episode < len(turns):
-            turns = sorted(rng.sample(turns, turns_per_episode))
-        plan.append((e, [by_turn[t] for t in turns]))
-    stats = {"episodes": len(chosen), "turns": 0, "failed": 0, "target_tokens": 0, "concurrency": concurrency,
+    episodes = list(read_episodes(episodes_dir))
+    stats = {"episodes": len(episodes), "turns": 0, "failed": 0, "target_tokens": 0, "concurrency": concurrency,
              "prompt_tokens": 0, "cached_tokens": 0}
     lock = threading.Lock()
     start = time.perf_counter()
 
-    def score_episode(item) -> list[Sample]:
-        e, samples = item
+    def score_episode(episode: Episode) -> list[Sample]:
         out = []
-        for sample in samples:  # in order: each turn extends the previous turn's cached prefix
-            messages = teacher.messages(e.instruction, e.messages[:sample.turn])
-            prompt_text = teacher_renderer.render(messages, teacher.tools, add_generation_prompt=True)
-            target = raw_target(sample.target_text, teacher_renderer.eos_text)
+        for sample in rollout_samples(episode):  # in order: each turn extends the last one's cached prefix
             try:
-                s = scorer.score(prompt_text, target, image_list(messages, e.images))
-            except Exception as exc:  # noqa: BLE001 - count and continue; a few odd turns are expected
+                s = scorer.score(sample.prompt, sample.target, sample.images)
+            except Exception as exc:  # noqa: BLE001 - counted; `rua score` fails if there are many
                 with lock:
                     stats["failed"] += 1
-                log.warning("score %s failed: %s", sample.key, exc)
+                log.warning("scoring %s failed: %s", sample.key, exc)
                 continue
             with lock:
                 stats["turns"] += 1
                 stats["target_tokens"] += len(s.target_ids)
                 stats["prompt_tokens"] += s.prompt_tokens
                 stats["cached_tokens"] += s.cached_tokens
-            out.append(Sample(sample.episode_id, sample.turn, sample.prompt, sample.images,
-                              target_text=sample.target_text, meta=sample.meta, teacher=s.as_dict()))
+            out.append(replace(sample, teacher=s.as_dict()))
         return out
 
-    def scored_samples():
-        if concurrency <= 1:
-            for item in plan:
-                yield from score_episode(item)
-            return
-        with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            for done in pool.map(score_episode, plan):
-                yield from done
-
-    write_samples(scored_samples(), output, seed=seed, prefix="scored")
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        write_samples((s for scored in pool.map(score_episode, episodes) for s in scored), output, seed=seed,
+                      prefix="scored")
     stats["wall_s"] = time.perf_counter() - start
     if stats["prompt_tokens"]:
         stats["cache_hit_rate"] = stats["cached_tokens"] / stats["prompt_tokens"]
     return stats
+
+
+def scoring_problem(stats: dict, *, max_failed_fraction: float = 0.05) -> str | None:
+    """Why a scoring run can't be used, or None. A dead or out-of-memory teacher shows up as failed turns."""
+    tried = stats["turns"] + stats["failed"]
+    if not stats["turns"]:
+        return f"none of {tried} turns was scored"
+    if stats["failed"] / tried > max_failed_fraction:
+        return f"{stats['failed']} of {tried} turns failed (limit {max_failed_fraction:.0%})"
+    return None

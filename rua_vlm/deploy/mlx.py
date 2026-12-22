@@ -1,7 +1,6 @@
 """Export a checkpoint to MLX (bf16, 8-bit, 4-bit) and time it on the Mac.
 
-The timing replays real student prompts taken from evaluation episodes (same context window,
-same two 256x256 images), one request at a time as on the robot, and records time to first
+The timing replays real prompts from evaluation runs, one at a time as on the robot, and records time to first
 token, decode speed, seconds per call and peak memory. bf16 is the main row; 8-bit and 4-bit
 are extra rows (part 2 treats quantisation as a deployment knob, not the result).
 """
@@ -20,11 +19,8 @@ import time
 from pathlib import Path
 
 from ..config import StudyConfig
-from ..context import ContextBuilder
 from ..episodes import read_episodes
-from ..policies.generators import MLXGenerator, Sampling
-from ..render import PromptRenderer, image_list
-from ..tools import get_tools
+from ..generate import MLXGenerator, Sampling
 
 log = logging.getLogger(__name__)
 
@@ -53,35 +49,26 @@ def machine_info() -> dict:
     return info
 
 
-def sample_prompts(episodes_dir: str, builder: ContextBuilder, n: int, seed: int = 0):
-    """(prompt, images) pairs from real episodes, spread over turn positions."""
-    pairs = []
-    for e in read_episodes(episodes_dir):
-        for i, m in enumerate(e.messages):
-            if m.get("role") == "assistant":
-                pairs.append((builder.build(e.instruction, e.messages[:i]), e.images))
+def sample_prompts(episodes_dir: str, n: int, seed: int = 0) -> list[tuple[str, list[bytes]]]:
+    """(prompt, images) of real turns, spread over the runs and over early and late turns."""
+    pairs = [(t.prompt, e.turn_images(t)) for e in read_episodes(episodes_dir) for t in e.turns]
     random.Random(seed).shuffle(pairs)
     return pairs[:n]
 
 
-def bench(cfg: StudyConfig, mlx_path: str, renderer_model: str, episodes_dir: str, *, n: int = 100,
-          warmup: int = 3, label: str = "") -> dict:
+def bench(cfg: StudyConfig, mlx_path: str, episodes_dir: str, *, n: int = 100, warmup: int = 3, label: str = "") -> dict:
     import mlx.core as mx
 
-    builder = ContextBuilder(cfg.context)
-    renderer = PromptRenderer(renderer_model, enable_thinking=cfg.model.enable_thinking)
-    tools = get_tools(cfg.context.tools)
     gen = MLXGenerator(mlx_path)
-    sampling = Sampling(temperature=cfg.eval.temperature, top_p=cfg.eval.top_p,
-                        max_new_tokens=cfg.model.max_new_tokens, seed=0)
-    prompts = sample_prompts(episodes_dir, builder, n + warmup)
+    sampling = Sampling(temperature=cfg.play.temperature, top_p=cfg.play.top_p,
+                        max_new_tokens=cfg.play.max_new_tokens, seed=0)
+    prompts = sample_prompts(episodes_dir, n + warmup)
     if hasattr(mx, "reset_peak_memory"):
         mx.reset_peak_memory()
     calls = []
-    for i, (prompt, images) in enumerate(prompts):
-        text = renderer.render(prompt, tools)
+    for i, (text, images) in enumerate(prompts):
         t0 = time.perf_counter()
-        out = gen.generate(text, image_list(prompt, images), sampling)
+        out = gen.generate(text, images, sampling)
         dt = time.perf_counter() - t0
         if i < warmup:
             continue
