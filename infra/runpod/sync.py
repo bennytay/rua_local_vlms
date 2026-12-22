@@ -1,29 +1,46 @@
-"""Move run folders between pods through one private Hugging Face dataset repo (STORAGE=hf).
+"""Keep the study's results in a private Hugging Face dataset, so that no pod holds the only copy.
 
-    python infra/runpod/sync.py up   <repo> <local dir>    # uploads to the same relative path
-    python infra/runpod/sync.py down <repo> <local dir>
+    python infra/runpod/sync.py check   # can the token read SAM 3 and write the results repo?
+    python infra/runpod/sync.py up      # results -> repo; unchanged files are not sent again
+    python infra/runpod/sync.py down    # repo -> the same paths here
+
+The repo is HF_REPO, or <the token's account>/rua-local-vlms-runs. A step's resumable training state
+(checkpoints/*/last) is not saved: it is several times the size of the model.
 """
 
+import os
 import sys
-from pathlib import Path
 
-from huggingface_hub import HfApi, snapshot_download
+from huggingface_hub import HfApi, get_hf_file_metadata, hf_hub_url, snapshot_download
+
+KEEP = ["data/teacher_runs/**", "data/practice_runs/**", "data/scored_samples/**", "runs/**", "logs/*.log",
+        "checkpoints/*/final/**", "checkpoints/*/train_log.jsonl"]
 
 
-def main() -> None:
-    action, repo, path = sys.argv[1:4]
-    path = path.rstrip("/")
-    if action == "up":
-        api = HfApi()
-        api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
-        if Path(path).is_dir():
-            api.upload_folder(repo_id=repo, repo_type="dataset", folder_path=path, path_in_repo=path)
-        else:
-            api.upload_file(repo_id=repo, repo_type="dataset", path_or_fileobj=path, path_in_repo=path)
-    else:  # a folder or a single file, to the same relative path
-        snapshot_download(repo, repo_type="dataset", local_dir=".", allow_patterns=[f"{path}/**", path])
-    print(action, path)
+def main(action: str) -> None:
+    api = HfApi()
+    repo = os.environ.get("HF_REPO") or f"{api.whoami()['name']}/rua-local-vlms-runs"
+    if action == "check":
+        try:
+            get_hf_file_metadata(hf_hub_url("facebook/sam3", "sam3.pt"), token=api.token or True)
+        except Exception as exc:  # noqa: BLE001 - any reason means the same to the reader
+            raise SystemExit(f"HF_TOKEN can't read facebook/sam3 ({type(exc).__name__}). Use a token from the "
+                             "account that was given access, with permission to read gated repos.") from exc
+        try:
+            api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
+            api.upload_file(repo_id=repo, repo_type="dataset", path_or_fileobj=b"ok\n", path_in_repo="write_check.txt")
+        except Exception as exc:  # noqa: BLE001
+            raise SystemExit(f"HF_TOKEN can't write {repo} ({type(exc).__name__}). It needs write permission.") from exc
+        if not api.repo_info(repo, repo_type="dataset").private:
+            raise SystemExit(f"{repo} is public; make it private or set HF_REPO")
+    elif action == "up":
+        api.upload_folder(repo_id=repo, repo_type="dataset", folder_path=".", allow_patterns=KEEP)
+    elif action == "down":
+        snapshot_download(repo, repo_type="dataset", local_dir=".", allow_patterns=KEEP)
+    else:
+        raise SystemExit(__doc__)
+    print(f"results repo: {action} ok")
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1] if len(sys.argv) > 1 else "")

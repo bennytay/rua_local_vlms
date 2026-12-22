@@ -228,6 +228,12 @@ def preflight(confirm: bool = False, cap_hours: float = 1.5):
 
 
 @app.local_entrypoint()
+def versions(confirm: bool = False, cap_hours: float = 0.1):
+    """Exact package versions in the image, to pin other machines to (infra/versions/)."""
+    _run([("package versions (no GPU)", "cpu", "versions.sh", cap_hours)], confirm)
+
+
+@app.local_entrypoint()
 def run_through(confirm: bool = False, cap_hours: float = 3.0):
     _run([("run-through: every step on one task", "gpu", "run_through.sh", cap_hours)], confirm)
 
