@@ -15,6 +15,9 @@ from rua_harness.benches.libero import server, sim
 from rua_vlm.tasks import BLACK, COLOURS, instruction_for, is_training_seed
 
 BOWL_MATERIAL = "akita_black_bowl"
+MAX_SETTLING_M = 0.02  # a bowl dropping into place moves up to 1.5 cm; overlapping objects fly 3 to 30 cm
+LAYOUT_TRIES = 30
+REDRAW_STEP = 10_000_000  # far past every training seed, so a redraw never equals another episode's start
 
 
 class StudySim(sim.LiberoSim):
@@ -23,27 +26,41 @@ class StudySim(sim.LiberoSim):
     colour = BLACK
 
     def reset(self, seed: int) -> dict:
-        # The parent always loads one of LIBERO's 50 stored starts (seed % 50). Those are the evaluation
-        # episodes, so training seeds keep the placement the simulator just sampled from the task's own
-        # regions, which is how LIBERO generated its stored starts.
-        fresh = is_training_seed(int(seed))
-        if fresh:
-            self.env.set_init_state = self._keep_sampled_layout
-        try:
-            facts = super().reset(seed)
-        finally:
-            if fresh:
-                del self.env.set_init_state
-        if fresh:
-            facts["init_state"] = None
+        facts = self._fresh_layout(int(seed)) if is_training_seed(int(seed)) else super().reset(seed)
         facts["bowl_colour"] = self.colour
         facts["instruction"] = instruction_for(facts["instruction"], self.colour)
         if self.colour != BLACK:
             self._paint(COLOURS[self.colour])
         return facts
 
+    def _fresh_layout(self, seed: int) -> dict:
+        """A start sampled from the task's own regions, which is how LIBERO made its 50 stored ones.
+
+        The parent always loads a stored start (seed % 50), and those are the evaluation episodes. LIBERO
+        also samples layouts in which objects overlap; the simulator then throws them apart, and the bowl
+        may no longer be where the instruction says. Those are drawn again.
+        """
+        self.env.set_init_state = self._keep_sampled_layout
+        try:
+            for attempt in range(LAYOUT_TRIES):
+                facts = super().reset(seed + attempt * REDRAW_STEP)
+                if self._moved_m() < MAX_SETTLING_M:
+                    return {**facts, "seed": seed, "init_state": None}
+        finally:
+            del self.env.set_init_state
+        raise RuntimeError(f"no layout without overlapping objects in {LAYOUT_TRIES} tries (seed {seed})")
+
     def _keep_sampled_layout(self, _state) -> None:
         self.rs.sim.forward()
+        self.sampled = self._object_positions()
+
+    def _object_positions(self) -> np.ndarray:
+        rs = self.rs
+        return np.array([rs.sim.data.body_xpos[rs.obj_body_id[name]] for name in rs.objects_dict])
+
+    def _moved_m(self) -> float:
+        """How far the settling moved any object sideways."""
+        return float(np.linalg.norm((self._object_positions() - self.sampled)[:, :2], axis=1).max())
 
     def _paint(self, rgb: tuple[float, float, float]) -> None:
         import mujoco

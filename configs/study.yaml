@@ -38,7 +38,7 @@ eval:
   per_task: 20              # 200 attempts per model
   held_out_colour_per_task: 5
 
-prices:                     # RunPod, checked 2026-12-20; refresh before renting
+prices:                     # RunPod community cloud, checked 2026-12-22; refresh before renting
   provider: runpod
   gpu_per_hour: 1.39
   sim_per_hour: 0.34

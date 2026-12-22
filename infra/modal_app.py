@@ -1,31 +1,27 @@
 """Run the study's cloud steps on Modal (modal.com). Nothing runs without `--confirm`.
 
-Each step is a script in infra/steps/ run inside one image on one of two machines:
+Each command runs one script from infra/steps/ in one image, on one of three machines:
 
-    gpu   A100 80GB + 8 cores + 48 GiB   cost test, SFT, teacher scoring + Semi-OPD training
-    sim   L4 + 16 cores + 32 GiB         student rollouts and evaluation (LIBERO workers)
-    cpu   4 cores + 16 GiB               Neso-18K download and conversion
-
-The plan is to run only step 0 here, on Modal's free monthly credit, and the study on RunPod
-(cheaper; infra/runpod/). Every step works on both.
+    gpu   A100 80GB + 8 cores + 48 GiB   anything with the 27B in it, and training
+    sim   L4 + 16 cores + 32 GiB         the 2B playing
+    cpu   4 cores + 16 GiB               preflight
 
 Spend guards: every command prints its machine, $/hour and a hard cap in hours and dollars, and
 refuses to start without --confirm. The step is killed at the cap (results so far are kept on the
 Volume), and Modal's own function timeout is a second backstop. Set a workspace budget in Modal's
 settings as a third.
 
-    pip install modal && modal setup                    # once, on your laptop
-    modal run infra/modal_app.py::preflight --confirm   # CPU only (~$0.30 cap): catches install/data bugs
-    modal run infra/modal_app.py::cost_test             # prints the plan and cap, runs nothing
-    modal run infra/modal_app.py::cost_test --confirm   # step 0
-    modal run infra/modal_app.py::probe_h100 --confirm  # optional: is an H100 cheaper per unit of work?
-    # The rest of the study, if it ever runs here:
-    modal run infra/modal_app.py::prepare_data --confirm
+    pip install modal && modal setup                       # once, on your laptop
+    modal secret create huggingface HF_TOKEN=...           # a token with access to facebook/sam3
+    modal run infra/modal_app.py::preflight --confirm      # no GPU: installs, LIBERO, all downloads
+    modal run infra/modal_app.py::run_through              # prints the plan and cap, runs nothing
+    modal run infra/modal_app.py::run_through --confirm    # every step on one task, tiny counts
+    modal run infra/modal_app.py::teacher --confirm        # the 27B: training runs, then its test
     modal run infra/modal_app.py::sft --confirm
-    modal run infra/modal_app.py::evaluate --evals sft=checkpoints/sft/final --confirm
-    modal run infra/modal_app.py::semi_opd --seeds 0,1,2 --confirm
-    modal volume get rua-runs runs ./runs                # results to the laptop
-    modal volume get rua-runs checkpoints/semi_opd/s0/r3/final ./checkpoints/semi_opd_s0
+    modal run infra/modal_app.py::evaluate --confirm       # untrained and SFT 2B
+    # Only if SFT falls short:
+    modal run infra/modal_app.py::semi_opd --confirm       # practice, score, train, test
+    modal volume get rua-runs runs ./runs                  # results to the laptop
 
 Data, checkpoints and runs live on the Volume `rua-runs`; model weights are cached on `rua-hf`.
 Code is added to the image at the end, so editing rua_vlm/ doesn't rebuild the environments.
@@ -56,17 +52,15 @@ VOLUMES = {"/vol": runs, "/root/.cache/huggingface": hf_cache}
 image = (
     modal.Image.from_registry("nvidia/cuda:12.8.1-cudnn-devel-ubuntu22.04", add_python="3.12")
     .apt_install("git", "curl", "build-essential", "libegl1", "libgl1", "libglvnd0", "libosmesa6",
-                 "libglib2.0-0", "ffmpeg", "libmagickwand-dev")
+                 "libglib2.0-0")
     .pip_install("uv")
-    .env({"NVIDIA_DRIVER_CAPABILITIES": "all", "MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl",
-          "HF_HOME": "/root/.cache/huggingface", "UV_LINK_MODE": "copy"})
+    .env({"NVIDIA_DRIVER_CAPABILITIES": "all", "HF_HOME": "/root/.cache/huggingface", "UV_LINK_MODE": "copy"})
     # Environments first (slow, rarely change): pyproject + setup scripts only.
     .add_local_file(REPO / "pyproject.toml", f"{ROOT}/pyproject.toml", copy=True)
     .add_local_file(REPO / "README.md", f"{ROOT}/README.md", copy=True)
     .add_local_file(REPO / "infra/setup_gpu.sh", f"{ROOT}/infra/setup_gpu.sh", copy=True)
     .add_local_file(REPO / "infra/setup_sim.sh", f"{ROOT}/infra/setup_sim.sh", copy=True)
-    .run_commands(f"cd {ROOT} && RUA_DEPS_ONLY=1 bash infra/setup_gpu.sh && RUA_DEPS_ONLY=1 SGLANG=1 bash infra/setup_gpu.sh",
-                  f"cd {ROOT} && RUA_DEPS_ONLY=1 PLUS=1 bash infra/setup_sim.sh")
+    .run_commands(f"cd {ROOT} && RUA_DEPS_ONLY=1 bash infra/setup_gpu.sh", f"cd {ROOT} && bash infra/setup_sim.sh")
     # The setup scripts download LIBERO files through the HF cache; the rua-hf Volume mounts there
     # at run time, and Modal refuses to mount a Volume on a non-empty path.
     .run_commands("rm -rf /root/.cache/huggingface")
@@ -82,9 +76,8 @@ MACHINES = {
     "gpu": dict(gpu="A100-80GB", cpu=8.0, memory=48 * 1024),
     "sim": dict(gpu="L4", cpu=16.0, memory=32 * 1024),
     "cpu": dict(cpu=4.0, memory=16 * 1024),
-    "h100": dict(gpu="H100", cpu=8.0, memory=48 * 1024),
 }
-H100_PER_HOUR = 4.291 + 8 * 0.0472 + 48 * 0.0080  # only for the optional throughput probe
+CPU_PER_HOUR = 4 * 0.0472 + 16 * 0.0080
 
 
 def _link_volume() -> None:
@@ -138,20 +131,10 @@ def sim_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
     return _run_step(script, env, cap_hours)
 
 
-@app.function(image=image, volumes=VOLUMES, timeout=int(24 * HOUR), **MACHINES["cpu"])
+@app.function(image=image, volumes=VOLUMES, timeout=int(24 * HOUR), **MACHINES["cpu"],
+              secrets=[modal.Secret.from_name("huggingface")])  # the only step that downloads weights
 def cpu_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
     return _run_step(script, env, cap_hours)
-
-
-@app.function(image=image, volumes=VOLUMES, timeout=int(4 * HOUR), **MACHINES["h100"])
-def h100_step(script: str, env: dict[str, str], cap_hours: float) -> dict:
-    return _run_step(script, env, cap_hours)
-
-
-@app.function(image=image, volumes=VOLUMES, timeout=300, cpu=0.25)
-def exists(path: str) -> bool:
-    runs.reload()
-    return (Path("/vol") / path).exists()
 
 
 # --- local side: plans, caps and confirmation ----------------------------------------------------
@@ -163,7 +146,7 @@ def _rates(config: str) -> dict[str, float]:
     p = load_config(REPO / config).prices
     if p.provider != "modal":
         raise SystemExit(f"{config} has {p.provider} prices; use configs/modal.yaml (or one inheriting it) here")
-    return {"gpu": p.gpu_per_hour, "sim": p.sim_per_hour, "cpu": p.cpu_per_hour, "h100": H100_PER_HOUR}
+    return {"gpu": p.gpu_per_hour, "sim": p.sim_per_hour, "cpu": CPU_PER_HOUR}
 
 
 def _plan(steps: list[tuple[str, str, float]], confirm: bool, config: str = MODAL_CONFIG) -> bool:
@@ -184,7 +167,7 @@ def _plan(steps: list[tuple[str, str, float]], confirm: bool, config: str = MODA
 
 
 def _call(machine: str, script: str, env: dict[str, str], cap_hours: float) -> dict:
-    fn = {"gpu": gpu_step, "sim": sim_step, "cpu": cpu_step, "h100": h100_step}[machine]
+    fn = {"gpu": gpu_step, "sim": sim_step, "cpu": cpu_step}[machine]
     left, result = cap_hours, {}
     while left > 0.05:  # a step longer than one Modal attempt continues (resuming) in the next
         attempt = min(left, MAX_ATTEMPT_HOURS)
@@ -196,78 +179,50 @@ def _call(machine: str, script: str, env: dict[str, str], cap_hours: float) -> d
     return result
 
 
-def _check(result: dict, what: str) -> None:
-    if result.get("status") != "ok":
-        raise SystemExit(f"{what} stopped: {result.get('status')}")
-
-
-@app.local_entrypoint()
-def preflight(confirm: bool = False, cap_hours: float = 1.0):
-    """CPU only, before cost_test: installs, one real Neso-18K shard, step 0 checks, LIBERO sessions."""
-    if _plan([("preflight (no GPU)", "cpu", cap_hours)], confirm):
-        _check(_call("cpu", "preflight.sh", {"CONFIG": MODAL_CONFIG}, cap_hours), "preflight")
-
-
-@app.local_entrypoint()
-def cost_test(confirm: bool = False, cap_hours: float = 5.0, smoke: bool = False):
-    """Step 0. Fits in Modal's $30 monthly credit (estimate ~$14, cap ~$17).
-    --smoke: same steps with tiny counts (cap 0.75 h, ~$2.60) to prove the GPU pipeline end to end first."""
-    if smoke:
-        cap_hours = min(cap_hours, 0.75)
-    what = "0 cost test SMOKE (tiny counts, proves the pipeline)" if smoke else "0 cost test (measures throughput)"
-    if _plan([(what, "gpu", cap_hours)], confirm):
-        _check(_call("gpu", "cost_test.sh", {"CONFIG": MODAL_CONFIG, "SMOKE": "1" if smoke else "0"}, cap_hours),
-               "cost test")
-        print("Next: modal volume get rua-runs runs/cost_test ./runs/cost_test")
-
-
-@app.local_entrypoint()
-def probe_h100(confirm: bool = False, cap_hours: float = 1.0):
-    """Optional, after cost_test: is an H100 cheaper per unit of work than an A100?"""
-    if _plan([("H100 throughput probe (scoring + SFT)", "h100", cap_hours)], confirm):
-        _call("h100", "throughput_probe.sh", {"GPU_NAME": "h100", "CONFIG": MODAL_CONFIG}, cap_hours)
-
-
-@app.local_entrypoint()
-def prepare_data(confirm: bool = False, cap_hours: float = 4.0, config: str = MODAL_CONFIG):
-    if _plan([("1a download + convert Neso-18K (CPU only)", "cpu", cap_hours)], confirm, config):
-        _check(_call("cpu", "prepare_data.sh", {"CONFIG": config}, cap_hours), "data preparation")
-
-
-@app.local_entrypoint()
-def sft(confirm: bool = False, cap_hours: float = 30.0, config: str = MODAL_CONFIG):
-    if _plan([("1b SFT on Neso-18K (resumes if interrupted)", "gpu", cap_hours)], confirm, config):
-        _call("gpu", "sft.sh", {"CONFIG": config}, cap_hours)
-
-
-@app.local_entrypoint()
-def evaluate(evals: str, confirm: bool = False, cap_hours: float = 20.0, config: str = MODAL_CONFIG):
-    """evals: space-separated label=checkpoint pairs, run one after another on one machine."""
-    n = len(evals.split())
-    if _plan([(f"eval {n} model(s) on Spatial / PRO / Plus", "sim", cap_hours * n)], confirm, config):
-        _call("sim", "eval.sh", {"EVALS": evals, "CONFIG": config}, cap_hours * n)
-
-
-@app.local_entrypoint()
-def semi_opd(seeds: str = "0,1,2", rounds: int = 3, episodes: int = 1000, init: str = "checkpoints/sft/final",
-             confirm: bool = False, rollout_cap_hours: float = 5.0, distill_cap_hours: float = 6.0,
-             config: str = MODAL_CONFIG):
-    """All seeds in lockstep: per round, one sim machine runs every seed's rollouts, then one A100
-    loads the teacher once, scores every seed and trains every seed. Caps are per seed."""
-    seed_list = [s for s in seeds.replace(",", " ").split() if s]
-    k = len(seed_list)
-    plan = []
-    for r in range(1, rounds + 1):
-        plan += [(f"round {r}: rollouts, seeds {seeds} ({episodes} episodes each)", "sim", rollout_cap_hours * k),
-                 (f"round {r}: teacher scoring + training, seeds {seeds}", "gpu", distill_cap_hours * k)]
-    if not _plan(plan, confirm, config):
+def _run(steps: list[tuple[str, str, str, float]], confirm: bool, config: str = MODAL_CONFIG,
+         env: dict[str, str] | None = None) -> None:
+    """steps: (description, machine, script, cap hours), run in order; a failed one stops the rest."""
+    if not _plan([(what, machine, hours) for what, machine, _, hours in steps], confirm, config):
         return
-    env = {"SEEDS": " ".join(seed_list), "INIT": init, "EPISODES": str(episodes), "CONFIG": config}
-    for r in range(1, rounds + 1):
-        if all(exists.remote(f"checkpoints/semi_opd/s{s}/r{r}/final/trainer_state.json") for s in seed_list):
-            print(f"round {r} already done")
-            continue
-        _check(_call("sim", "rollout.sh", {**env, "ROUND": str(r)}, rollout_cap_hours * k), f"round {r} rollouts")
-        _check(_call("gpu", "score_and_distill.sh", {**env, "ROUND": str(r)}, distill_cap_hours * k),
-               f"round {r} scoring/training")
-    print("done: " + ", ".join(f"checkpoints/semi_opd/s{s}/r{rounds}/final" for s in seed_list))
+    for what, machine, script, hours in steps:
+        status = _call(machine, script, {"CONFIG": config, **(env or {})}, hours).get("status")
+        if status != "ok":
+            raise SystemExit(f"{what} stopped: {status}. Run the same command again to carry on from there.")
+
+
+# Every command takes --confirm, --cap-hours and (where the counts can change) --config.
+
+@app.local_entrypoint()
+def preflight(confirm: bool = False, cap_hours: float = 1.5):
+    _run([("preflight (no GPU)", "cpu", "preflight.sh", cap_hours)], confirm)
+
+
+@app.local_entrypoint()
+def run_through(confirm: bool = False, cap_hours: float = 3.0):
+    _run([("run-through: every step on one task", "gpu", "run_through.sh", cap_hours)], confirm)
+
+
+@app.local_entrypoint()
+def teacher(confirm: bool = False, cap_hours: float = 16.0, config: str = MODAL_CONFIG):
+    _run([("the 27B's training runs and test", "gpu", "teacher.sh", cap_hours)], confirm, config)
+
+
+@app.local_entrypoint()
+def sft(confirm: bool = False, cap_hours: float = 6.0, config: str = MODAL_CONFIG):
+    _run([("SFT", "gpu", "sft.sh", cap_hours)], confirm, config)
+
+
+@app.local_entrypoint()
+def evaluate(evals: str = "", confirm: bool = False, cap_hours: float = 8.0, config: str = MODAL_CONFIG):
+    """evals: space-separated label=checkpoint pairs (default: the untrained and the SFT 2B)."""
+    _run([("test the 2B models", "sim", "eval.sh", cap_hours)], confirm, config, {"EVALS": evals} if evals else None)
+
+
+@app.local_entrypoint()
+def semi_opd(confirm: bool = False, practice_cap_hours: float = 8.0, train_cap_hours: float = 8.0,
+             eval_cap_hours: float = 4.0, config: str = MODAL_CONFIG):
+    """The one Semi-OPD round and its test. EVALS is only read by eval.sh."""
+    _run([("practice runs", "sim", "practice.sh", practice_cap_hours),
+          ("teacher scoring and training", "gpu", "score_and_distill.sh", train_cap_hours),
+          ("test the Semi-OPD 2B", "sim", "eval.sh", eval_cap_hours)],
+         confirm, config, {"EVALS": "semi_opd=checkpoints/semi_opd/final"})
