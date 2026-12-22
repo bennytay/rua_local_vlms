@@ -158,8 +158,9 @@ def _run_pod(checkout, tmp_path, **env):
 
 
 def test_the_pod_saves_whatever_happens(checkout, tmp_path):
-    saved = ["sync check", "sync down", "install", "step", "sync up"]
-    assert _run_pod(checkout, tmp_path, STEP_CODE="3") == (3, saved)
+    code, calls = _run_pod(checkout, tmp_path, STEP_CODE="3")
+    assert code == 3 and sorted(calls[2:4]) == ["install", "sync weights"]
+    assert calls[:2] + calls[4:] == ["sync check", "sync down", "step", "sync up"]
 
 
 def test_the_pod_stops_the_step_at_the_cap_and_saves(checkout, tmp_path):
@@ -169,6 +170,11 @@ def test_the_pod_stops_the_step_at_the_cap_and_saves(checkout, tmp_path):
 
 def test_a_bad_token_ends_the_pod_before_the_installs(checkout, tmp_path):
     assert _run_pod(checkout, tmp_path, SYNC_FAILS="check") == (1, ["sync check"])
+
+
+def test_a_failed_download_ends_the_pod(checkout, tmp_path):
+    code, calls = _run_pod(checkout, tmp_path, SYNC_FAILS="weights")
+    assert code == 1 and "step" not in calls
 
 
 def test_the_pod_can_never_restart_or_name_a_token():
