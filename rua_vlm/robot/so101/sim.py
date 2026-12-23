@@ -189,6 +189,11 @@ class World:
         self._renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = 0
         return cv2.remap(self._renderer.render(), self._at[..., 0], self._at[..., 1], cv2.INTER_LINEAR)
 
+    def close(self) -> None:
+        if self._renderer is not None:
+            self._renderer.close()
+            self._renderer = None
+
 
 class SimServos:
     """`servos.Servos` for a `World`."""
@@ -229,7 +234,7 @@ class SimCamera:
         return self.world.render()
 
     def close(self) -> None:
-        pass
+        self.world.close()
 
 
 def _turn(axis: np.ndarray, angle: float) -> np.ndarray:

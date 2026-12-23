@@ -165,6 +165,7 @@ class UnsureSam:
 def test_an_arm_calibrated_with_the_board_puts_the_bowl_on_the_plate(sim, tmp_path):
     """The camera is mounted 5 degrees and 6 mm off, the joints' zeros 2 degrees and the gears have play."""
     from rua_vlm.config import load_config
+    from rua_vlm.generate import make_generator
     from rua_vlm.robot.sam3_http import Server
     from rua_vlm.robot.so101.cli import calibrate_simulated, play_once
 
@@ -177,7 +178,7 @@ def test_an_arm_calibrated_with_the_board_puts_the_bowl_on_the_plate(sim, tmp_pa
     found = calibrate_simulated(cfg.so101, off)
     assert found.good
     world = sim.World({"bowl": (sim.RED_BOWL, 0.25, -0.09), "plate": (sim.PLATE, 0.23, 0.08)}, **off)
-    episode = play_once(cfg, sim.SimServos(world), sim.SimCamera(world), f"script:{HERE / 'scripts' / 'so101_red_bowl.py'}",
+    episode = play_once(cfg, sim.SimServos(world), sim.SimCamera(world), make_generator(f"script:{HERE / 'scripts' / 'so101_red_bowl.py'}"),
                         "pick up the red bowl and place it on the plate")
     sam.shutdown()
     bowl, plate = world.where("bowl"), world.where("plate")

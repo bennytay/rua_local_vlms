@@ -91,18 +91,24 @@ class So101Host(GripperOnlyHost):
         found = super()._segment(view, **prompt)
         words = (prompt.get("text") or "").lower().split()
         for shape in self.shapes:
-            stand = [o for o in self.objects if o.shape is shape]
-            if shape.words not in words or not stand or (self.holding and shape.words == "bowl"):
+            if shape.words not in words or not any(o.shape is shape for o in self.objects) or (self.holding and shape.words == "bowl"):
                 continue
 
-            def right(outline, shape=shape, stand=stand) -> bool:
-                placed = self._known([outline], view, shape)[1]
-                if not placed:  # part of it, or no such thing at all
+            def right(outline, shape=shape) -> bool:
+                off = self._off(outline, view, shape)
+                if off is None:  # part of it, or no such thing at all
                     return not (self.holding and view.cam == "wrist")
-                return any(math.hypot(placed[0].x - o.x, placed[0].y - o.y) < ELSEWHERE_M for o in stand)
+                others = (self._off(outline, view, other) for other in self.shapes if other is not shape)
+                return off < min([ELSEWHERE_M, *(o for o in others if o is not None)])
 
             found = [o for o in found if right(o)]
         return found
+
+    def _off(self, outline, view: DepthView, shape: Shape) -> float | None:
+        """Taken for this shape, how far (m) the outline is from where such a thing stands. None if it doesn't fit."""
+        placed = self._known([outline], view, shape)[1]
+        return min((math.hypot(placed[0].x - o.x, placed[0].y - o.y) for o in self.objects if o.shape is shape),
+                   default=math.inf) if placed else None
 
     def _look_again(self) -> None:
         obs = self._call("look")["obs"]
@@ -113,6 +119,11 @@ class So101Host(GripperOnlyHost):
         view = DepthView("agentview", image, np.zeros(image.shape[:2], np.float32), camera, obs["robot"]["agentview"],
                          step=int(obs["step"]))
         self.objects = self._place(view)
+        if self.carried and self.plate and not any(o.shape.words == "plate" for o in self.objects) and any(
+                math.hypot(o.x - self.plate.x, o.y - self.plate.y) < o.shape.rim_radius + self.plate.shape.rim_radius
+                for o in self.objects):
+            # under the bowl, off its middle: too little of its rim shows, and it would measure as a stain on the table
+            self.objects.append(self.plate)
         view.depth = map_depth(camera, self.table_z, self.objects)
         self.kept, self.moved = view, False
         self.looks += 1
@@ -169,6 +180,12 @@ class So101Session(LiberoSession):
 def prepare_harness() -> None:
     """What the harness assumes of its simulators and of Linux, and isn't so here."""
     armhost.HOLD_MIN_M = arm_module.HOLDS
+    if "__getitem__" not in kernel.BOOT:
+        # `bowl[1]` is the y of its centre, as goto(bowl) goes to its centre. The 2B writes that at times, and then
+        # mends the error with a wrong number
+        kernel.BOOT = kernel.BOOT.replace("from rua_harness.kernel.worker", (
+            "from rua_harness.robot.results import Thing; Thing.__getitem__ = lambda self, i: self.center[i]; "
+            "from rua_harness.kernel.worker"))
     if sys.platform == "darwin" and "setrlimit" not in kernel.BOOT:
         # macOS refuses some of the limits the harness puts on the process that runs the model's scripts
         kernel.BOOT = ("import resource as _r\n_set = _r.setrlimit\ndef _try(*a):\n    try: _set(*a)\n"

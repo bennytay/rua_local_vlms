@@ -195,7 +195,10 @@ def cmd_so101(args, cfg: StudyConfig) -> None:
     elif args.action == "check":
         so101.check(cfg.so101, args.square_mm)
     else:
-        (so101.play_simulated if args.sim else so101.play_real)(cfg, args.model, args.task)
+        if args.sim:
+            so101.play_simulated(cfg, args.model, args.task, args.attempts)
+        else:
+            so101.play_real(cfg, args.model, args.task)
 
 
 # --- parser ----------------------------------------------------------------------------------------
@@ -252,6 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--model", help="play: as for eval")
     s.add_argument("--task", default="pick up the black bowl and place it on the plate", help="play: what to do")
     s.add_argument("--sim", action="store_true", help="play: on the simulated arm")
+    s.add_argument("--attempts", type=int, default=1, help="play --sim: this many, each with the things in another place")
     return p
 
 

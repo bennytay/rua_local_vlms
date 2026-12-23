@@ -101,7 +101,8 @@ about 3 s for each new picture and 1 to 1.5 s for each thing looked for. Whether
 hasn't been tested. One gap: on a Mac the harness's sandbox for the model's scripts lacks the Linux kernel's
 protection (it still blocks imports and file access in Python).
 
-Without the arm: `bash infra/setup_so101_sim.sh`, then add `--sim` to `arm play`. To try only the arm's code, start
+Without the arm: `bash infra/setup_so101_sim.sh`, then add `--sim` to `arm play`, and `--attempts 12` for that many
+attempts with the bowl and plate in other places each time (the same places for every model). To try only the arm's code, start
 `python -m rua_vlm.robot.fake_sam3` in SAM 3's place and
 `arm play --sim --model script:tests/scripts/so101_red_bowl.py --task "pick up the red bowl and place it on the plate"`.
 
