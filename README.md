@@ -55,7 +55,7 @@ SAM 3's weights are gated: ask for access at
 
 `rua cost project` prints the estimate. At the speeds measured in the full run (2026-12-23), on RunPod: about
 $10 (4.5 hours) to the SFT result, plus about $2 for the pilot's own training and test. One Semi-OPD round:
-about $4 more, of which the training speed is still a guess. On Modal: about $13 and $3.
+about $3 more. On Modal: about $13 and $2.
 
 ## On a real SO-101
 
@@ -151,7 +151,3 @@ ruff check .
 
 `python -m rua_vlm.robot.fake_sam3` stands in for SAM 3 by segmenting colours, which is enough for
 `rua collect --model script:tests/scripts/red_bowl_next_to_ramekin.py`-style dry runs, never for results.
-
-## Not yet finished on a GPU
-
-Semi-OPD's training. Everything before it has run on real models: the 27B's runs, SFT and the tests.

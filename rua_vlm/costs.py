@@ -21,16 +21,16 @@ from .tasks import NUM_TASKS
 
 @dataclass
 class Speeds:
-    """Defaults: measured on A100s, 2026-12-22 and 23 (the trial and the full run), except the guess."""
+    """Defaults: measured on A100s, 2026-12-22 and 23 (the full run and its Semi-OPD round)."""
 
     teacher_episodes_per_hour: float = 290.0
     student_episodes_per_hour: float = 530.0  # after SFT
     untrained_episodes_per_hour: float = 119.0  # it keeps failing, so it plays up to 60 turns
     sft_samples_per_hour: float = 1550.0  # whole runs
-    scored_turns_per_hour: float = 3584.0
-    distill_samples_per_hour: float = 1500.0  # guess: whole runs, as in SFT
+    scored_turns_per_hour: float = 6200.0
+    distill_samples_per_hour: float = 1670.0  # whole runs
     sft_samples_per_teacher_run: float = 1.0
-    turns_per_practice_run: float = 10.0  # the SFT student in its test
+    turns_per_practice_run: float = 6.7
 
     @classmethod
     def load(cls, path: str | Path | None) -> tuple[Speeds, list[str]]:
