@@ -7,6 +7,7 @@ still until someone supports it: with its motors off the arm falls.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import logging
 import math
@@ -186,9 +187,9 @@ def point_at_board(arm: Arm, camera, cal: Calibration, cfg: So101Config, square:
     return pointed
 
 
-def play_once(cfg: StudyConfig, servos, camera, model_spec: str, instruction: str, *, ask: bool = False):
-    """One attempt by a model (a rua_vlm.generate spec). Returns the episode."""
-    from ...generate import Sampling, make_generator
+def play_once(cfg: StudyConfig, servos, camera, generator, instruction: str, *, ask: bool = False):
+    """One attempt by a model (rua_vlm.generate.make_generator). Returns the episode."""
+    from ...generate import Sampling
     from ...render import PromptRenderer
     from ..gateway import RecordingGateway
     from ..gripper_only import LIBERO_TABLE_Z
@@ -198,15 +199,15 @@ def play_once(cfg: StudyConfig, servos, camera, model_spec: str, instruction: st
     so101 = cfg.so101
     cal = with_look(Calibration.load(so101.calibration), so101)
     sampling = Sampling(temperature=cfg.play.temperature, top_p=cfg.play.top_p, max_new_tokens=cfg.play.max_new_tokens,
-                        seed=cfg.seed)
-    gateway = RecordingGateway(make_generator(model_spec), PromptRenderer(cfg.model.teacher), sampling, GIVE_UP_AFTER)
+                        seed=1000 * cfg.seed)  # each turn adds its number
+    gateway = RecordingGateway(generator, PromptRenderer(cfg.model.teacher), sampling, GIVE_UP_AFTER)
     arm = make_arm(servos, so101, cal)
     server = So101Server(arm, camera, cal, _area(so101, cal.table_z), model_table_z=LIBERO_TABLE_Z, shift_x=so101.shift_x)
     folder = Path(so101.output) / time.strftime("%Y%m%d-%H%M%S")
     with moving(arm, ask=ask):
         episode = play(server, gateway, cfg.play, so101, instruction, folder)
         print(json.dumps({"solved": episode.success, "end": episode.meta["end"], "turns": len(episode.turns),
-                          "steps": episode.meta["steps"], "seconds": episode.meta["seconds"], "records": str(folder)}))
+                          "steps": episode.meta["steps"], "seconds": episode.meta["seconds"], "records": str(folder)}), flush=True)
     return episode
 
 
@@ -235,22 +236,44 @@ def calibrate_simulated(cfg: So101Config, off: dict) -> Calibration:
     return found
 
 
-def play_simulated(cfg: StudyConfig, model_spec: str, instruction: str) -> None:
+def random_layouts(seed: int) -> Iterator[tuple[tuple[float, float], tuple[float, float]]]:
+    """Places for the bowl and the plate that the arm reaches and that leave room between them, always the same."""
+    random = np.random.default_rng(seed)
+    while True:
+        bowl, plate = random.uniform([0.19, -0.12], [0.29, 0.12], (2, 2))
+        if all(0.19 < math.hypot(*at) < 0.29 for at in (bowl, plate)) and math.dist(bowl, plate) > 0.15:
+            yield tuple(bowl), tuple(plate)
+
+
+def play_simulated(cfg: StudyConfig, model_spec: str, instruction: str, attempts: int = 1) -> None:
+    """The first attempt has the bowl on the right and the plate on the left, the others have them anywhere."""
+    from ...generate import make_generator
     from . import sim
 
     off = {"mount_off_deg": 3.0, "mount_off_m": 0.004, "zero_off_deg": 1.5, "slack_deg": 0.15}
     so101 = replace(cfg.so101, calibration="data/so101/simulated.json")
     calibrate_simulated(so101, off)
     colour = sim.RED_BOWL if "red" in instruction else sim.BOWL
-    world = sim.World({"bowl": (colour, 0.25, -0.09), "plate": (sim.PLATE, 0.23, 0.08)}, **off)
-    play_once(replace(cfg, so101=so101), sim.SimServos(world), sim.SimCamera(world), model_spec, instruction)
+    generator, solved = make_generator(model_spec), 0
+    layouts = itertools.chain([((0.25, -0.09), (0.23, 0.08))], random_layouts(0))
+    for k, (bowl, plate) in enumerate(itertools.islice(layouts, attempts)):
+        print(f"Attempt {k + 1} of {attempts}: bowl at ({bowl[0]:.3f}, {bowl[1]:.3f}), plate at ({plate[0]:.3f}, {plate[1]:.3f})", flush=True)
+        world = sim.World({"bowl": (colour, *bowl), "plate": (sim.PLATE, *plate)}, **off)
+        camera = sim.SimCamera(world)
+        episode = play_once(replace(cfg, so101=so101, seed=cfg.seed + k), sim.SimServos(world), camera, generator, instruction)
+        camera.close()
+        solved += episode.success
+        apart = math.dist(world.where("bowl")[:2], world.where("plate")[:2])
+        print(f"The bowl stands {100 * apart:.1f} cm from the plate's middle. Solved so far: {solved} of {k + 1}", flush=True)
 
 
 def play_real(cfg: StudyConfig, model_spec: str, instruction: str) -> None:
+    from ...generate import make_generator
+
     servos, camera = connect(cfg.so101), None
     try:
         camera = _camera(cfg.so101)
-        play_once(cfg, servos, camera, model_spec, instruction, ask=True)
+        play_once(cfg, servos, camera, make_generator(model_spec), instruction, ask=True)
     finally:
         servos.close()
         if camera is not None:

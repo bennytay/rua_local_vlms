@@ -41,6 +41,10 @@ def by_text(rgb: np.ndarray, text: str) -> list[np.ndarray]:
 
 
 def by_point(rgb: np.ndarray, x: float, y: float) -> list[np.ndarray]:
+    for name in ("bowl", "plate"):  # the patch can spread from one of these over the table
+        for mask in by_text(rgb, name):
+            if mask[int(y), int(x)]:
+                return [mask]
     mask = np.zeros((rgb.shape[0] + 2, rgb.shape[1] + 2), np.uint8)
     cv2.floodFill(rgb.copy(), mask, (int(x), int(y)), 0, (12,) * 3, (12,) * 3, cv2.FLOODFILL_MASK_ONLY)
     return [mask[1:-1, 1:-1] > 0]

@@ -6,7 +6,7 @@ print(bowl)
 print(plate)
 print(robot.state())
 # %% The bowl is wider than the gripper, so I grasp it by the rim.
-x, y, _ = bowl.center
+x, y = bowl.center[0], bowl[1]
 rim = y - bowl.size[0] / 2 + 0.004
 print(robot.goto((x, rim, 0.12), pitch=90, yaw=0, grip='open'))
 print(robot.goto((x, rim, 0.012)))

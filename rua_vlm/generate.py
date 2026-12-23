@@ -125,6 +125,9 @@ class ScriptGenerator:
         self.cells = [body for c in cells if (body := c.partition("\n")[2].strip("\n"))]
         self.turn = 0
 
+    def preread(self, text: str) -> None:
+        self.turn = 0  # an attempt begins
+
     def generate(self, text: str, images: list[bytes], sampling: Sampling) -> Generation:
         if self.turn < len(self.cells):
             call = f"<function=python>\n<parameter=code>\n{self.cells[self.turn]}\n</parameter>\n</function>"
