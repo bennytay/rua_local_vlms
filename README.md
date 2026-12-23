@@ -61,6 +61,7 @@ included. If the pilot fails, that stops at about $4. Semi-OPD: very roughly $45
 rua_vlm/
   tasks.py       which episodes: tasks, starts, bowl colours
   robot/         Fast-RUA's harness and LIBERO, driven by any model, recording every reply
+                 (-o play.gripper_only=true: one camera on the gripper, no depth, as on the SO-101)
   render.py      messages -> prompt text        parsing.py   reply -> tool calls
   generate.py    model backends: SGLang, MLX, transformers, a fixed script
   rollout.py     many episodes at once, resumable

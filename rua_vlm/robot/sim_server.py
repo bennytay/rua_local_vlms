@@ -11,6 +11,7 @@ import sys
 import numpy as np
 from rua_harness.benches.armserver import main as serve
 from rua_harness.benches.libero import server, sim
+from rua_harness.benches.libero.protocol import official_steps
 
 from rua_vlm.tasks import BLACK, COLOURS, instruction_for, is_training_seed
 
@@ -81,9 +82,13 @@ class StudySim(sim.LiberoSim):
 
 
 class StudyServer(server.Server):
-    def open(self, task: str, seed: int, colour: str = BLACK, **options) -> dict:
+    def open(self, task: str, seed: int, colour: str = BLACK, spare_steps: int = 0, **options) -> dict:
+        """`spare_steps`: simulated beyond the task's budget; the session keeps count of what they're used for."""
         StudySim.colour = colour
-        return super().open(task, seed, **options)
+        sim.P.official_steps = lambda name: official_steps(name) + spare_steps
+        opened = super().open(task, seed, **options)
+        opened["facts"]["horizon"] = official_steps(task)  # what the task card says
+        return opened
 
 
 if __name__ == "__main__":
