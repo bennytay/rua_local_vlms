@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from rua_harness.vision.cameras import Camera  # isort: skip
 from rua_harness.vision.rgbd import DepthView  # isort: skip
 
 from ...config import PlayConfig, So101Config  # isort: skip
-from ..gripper_only import LIBERO_TABLE_Z, GripperOnlyHost, Placed, Shape, map_depth  # isort: skip
+from ..gripper_only import LIBERO_TABLE_Z, MIN_SCORE, GripperOnlyHost, Placed, Shape, map_depth  # isort: skip
 from . import arm as arm_module  # isort: skip
 from .server import So101Server  # isort: skip
 
@@ -33,6 +34,9 @@ log = logging.getLogger(__name__)
 
 ON_PLATE_M = 0.03  # between the middles of bowl and plate
 NEAR_M, FAR_M = 0.17, 0.31  # where the arm works well
+ELSEWHERE_M = 0.03  # an outline this far from where the thing stands is of something else
+SAME_OUTLINE = 0.8  # shared part of two outlines that are of one thing
+GIVE_UP_AFTER = 8  # failed scripts in a row: the 2B then repeats itself until its turns are used up
 
 
 def shapes(cfg: So101Config) -> tuple[Shape, Shape]:
@@ -40,7 +44,16 @@ def shapes(cfg: So101Config) -> tuple[Shape, Shape]:
             Shape("plate", cfg.plate_rim, cfg.plate_base, cfg.plate_height))
 
 
+def full_name(shape: Shape, instruction: str) -> str:
+    """What the instruction calls it: "black bowl". By the bare word SAM 3 hardly knows a bowl from above."""
+    found = re.search(rf"\b(?:the|a|an)\s+((?:[\w-]+\s+){{0,3}}?{shape.words})\b", instruction.lower())
+    return found[1] if found else shape.words
+
+
 class So101Host(GripperOnlyHost):
+    """From the height this arm can look from, a bowl's outline fits a plate's rim and the other way round (the
+    bowl is smaller but nearer), so the size alone doesn't tell which is which, as it does in LIBERO."""
+
     table_z = LIBERO_TABLE_Z  # where the server puts the table for the model
 
     def __init__(self, session, opened, **kwargs):
@@ -52,6 +65,44 @@ class So101Host(GripperOnlyHost):
     def _slipped(self, moved: bool = True) -> list[str]:
         self.carried |= bool(self.holding and moved)
         return super()._slipped(moved)
+
+    def _place(self, view: DepthView) -> list[Placed]:
+        if self.scene is None:
+            return []
+        seen = []
+        for shape in self.shapes:
+            name = full_name(shape, self.session.instructed)
+            for words in dict.fromkeys((name, shape.words)):
+                outlines, placed = self._known(self._sam(view, text=words, min_score=MIN_SCORE), view, shape)
+                best = max((o.score for o in outlines), default=0.0)
+                # found by its full name counts for more than any score by the bare word
+                seen += [(o.score + (words != shape.words), o.mask, p) for o, p in zip(outlines, placed) if o.score >= best / 2]
+                if outlines:
+                    break
+        kept: list[tuple[np.ndarray, Placed]] = []
+        for _, mask, placed in sorted(seen, key=lambda s: -s[0]):  # one outline is one thing: the likelier
+            if not any((mask & m).sum() > SAME_OUTLINE * (mask | m).sum() for m, _ in kept):
+                kept.append((mask, placed))
+        return [placed for _, placed in kept]
+
+    def _segment(self, view: DepthView, **prompt) -> list:
+        """Without outlines of the other thing, above all not of the bowl in the hand when the plate behind it is
+        asked for: the bowl was once put 3 cm off the plate's middle for that."""
+        found = super()._segment(view, **prompt)
+        words = (prompt.get("text") or "").lower().split()
+        for shape in self.shapes:
+            stand = [o for o in self.objects if o.shape is shape]
+            if shape.words not in words or not stand or (self.holding and shape.words == "bowl"):
+                continue
+
+            def right(outline, shape=shape, stand=stand) -> bool:
+                placed = self._known([outline], view, shape)[1]
+                if not placed:  # part of it, or no such thing at all
+                    return not (self.holding and view.cam == "wrist")
+                return any(math.hypot(placed[0].x - o.x, placed[0].y - o.y) < ELSEWHERE_M for o in stand)
+
+            found = [o for o in found if right(o)]
+        return found
 
     def _look_again(self) -> None:
         obs = self._call("look")["obs"]

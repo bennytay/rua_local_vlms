@@ -193,13 +193,13 @@ def play_once(cfg: StudyConfig, servos, camera, model_spec: str, instruction: st
     from ..gateway import RecordingGateway
     from ..gripper_only import LIBERO_TABLE_Z
     from .server import So101Server
-    from .session import play
+    from .session import GIVE_UP_AFTER, play
 
     so101 = cfg.so101
     cal = with_look(Calibration.load(so101.calibration), so101)
     sampling = Sampling(temperature=cfg.play.temperature, top_p=cfg.play.top_p, max_new_tokens=cfg.play.max_new_tokens,
                         seed=cfg.seed)
-    gateway = RecordingGateway(make_generator(model_spec), PromptRenderer(cfg.model.teacher), sampling)
+    gateway = RecordingGateway(make_generator(model_spec), PromptRenderer(cfg.model.teacher), sampling, GIVE_UP_AFTER)
     arm = make_arm(servos, so101, cal)
     server = So101Server(arm, camera, cal, _area(so101, cal.table_z), model_table_z=LIBERO_TABLE_Z, shift_x=so101.shift_x)
     folder = Path(so101.output) / time.strftime("%Y%m%d-%H%M%S")

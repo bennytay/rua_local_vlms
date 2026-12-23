@@ -131,14 +131,45 @@ def sim():
     return sim
 
 
+def test_the_instruction_names_the_things():
+    pytest.importorskip("rua_vlm.robot.so101.session", exc_type=ImportError)
+    from rua_vlm.config import So101Config
+    from rua_vlm.robot.so101.session import full_name, shapes
+
+    task = "Pick up the black bowl next to the ramekin and place it on the plate"
+    assert [full_name(s, task) for s in shapes(So101Config())] == ["black bowl", "plate"]
+
+
+class UnsureSam:
+    """Scores as the real SAM 3 gave them on the simulated table: it knows "black bowl" (here red), but by the
+    plain words takes either thing for the other, and the bowl in the hand for the plate it hides."""
+
+    def encode(self, rgb):
+        return rgb
+
+    def by_prompt(self, rgb, *prompt):
+        from rua_vlm.robot.fake_sam3 import Engine
+
+        return Engine().by_prompt(rgb, *prompt)
+
+    def by_text(self, rgb, text, _most, least):
+        from rua_vlm.robot.fake_sam3 import by_text
+
+        bowls, plates = by_text(rgb, "red bowl")[:1], by_text(rgb, "plate")[:1]
+        scores = {"red bowl": ((bowls, 0.91), (plates, 0.05)), "bowl": ((bowls, 0.20), (plates, 0.22)),
+                  "plate": ((plates, 0.69), (bowls, 0.56 if plates else 0.10))}
+        found = [(mask, score) for masks, score in scores[text] for mask in masks if score >= least]
+        return sorted(found, key=lambda f: -f[1])
+
+
 def test_an_arm_calibrated_with_the_board_puts_the_bowl_on_the_plate(sim, tmp_path):
     """The camera is mounted 5 degrees and 6 mm off, the joints' zeros 2 degrees and the gears have play."""
     from rua_vlm.config import load_config
-    from rua_vlm.robot.fake_sam3 import make_server
+    from rua_vlm.robot.sam3_http import Server
     from rua_vlm.robot.so101.cli import calibrate_simulated, play_once
 
     off = {"mount_off_deg": 5.0, "mount_off_m": 0.006, "zero_off_deg": 2.0, "slack_deg": 0.15, "seed": 1}
-    sam = make_server()
+    sam = Server(UnsureSam)
     threading.Thread(target=sam.serve_forever, daemon=True).start()
     cfg = load_config(None, [f"play.sam3_url=http://127.0.0.1:{sam.server_address[1]}",
                              f"model.teacher={HERE / 'fixtures' / 'tiny_qwen'}", f"so101.output={tmp_path / 'runs'}",

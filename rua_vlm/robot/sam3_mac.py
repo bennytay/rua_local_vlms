@@ -171,7 +171,8 @@ def main() -> None:
     ap.add_argument("--weights", default="facebook/sam3", help="a folder or a Hugging Face name")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    for chatty in ("httpx", "httpx2"):
+        logging.getLogger(chatty).setLevel(logging.WARNING)
     server = Server(lambda: Engine.load(args.weights), args.port)
     log.info("SAM 3 is ready on http://127.0.0.1:%d, using %.1f GB", args.port, mx.get_active_memory() / 1e9)
     try:

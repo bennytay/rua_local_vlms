@@ -24,15 +24,21 @@ RETRY_WAITS_S = (2, 5, 15, 30)
 class RecordingGateway:
     """Has the methods the harness calls on its own gateways: `ask`, `settings`, `close`, `lost_s`."""
 
-    def __init__(self, generator: Generator, renderer: PromptRenderer, sampling: Sampling):
+    def __init__(self, generator: Generator, renderer: PromptRenderer, sampling: Sampling,
+                 give_up_after: int | None = None):
         self.generator, self.renderer, self.sampling = generator, renderer, sampling
+        self.give_up_after = give_up_after  # end the episode after this many failed scripts in a row
         self.turns: list[Turn] = []
         self.images: list[bytes] = []
         self._index: dict[bytes, int] = {}  # image -> its place in `images`
-        self.prompt_refused = False
+        self.prompt_refused = self.gave_up = False
         self.lost_s = 0.0  # the harness gives this time back to the episode's budget
 
     def ask(self, messages: list[dict], tools: list[dict], *, deadline: float | None = None, stop=None) -> Reply:
+        if self.give_up_after and failed_in_a_row(messages) >= self.give_up_after:
+            self.gave_up = True
+            log.warning("giving up: the last %d scripts all failed", self.give_up_after)
+            raise GatewayError("too many failed scripts in a row", "stopped")
         prompt, images = self.renderer.render(messages, tools)
         start = time.monotonic()
         out = self._generate(prompt, images, deadline)
@@ -89,3 +95,14 @@ class RecordingGateway:
 
     def close(self) -> None:
         pass
+
+
+def failed_in_a_row(messages: list[dict]) -> int:
+    """How many of the latest scripts ended in a Python error (as the harness reports it to the model)."""
+    count = 0
+    for message in reversed(messages):
+        if message["role"] == "tool":
+            if not any(sign in str(message["content"]) for sign in ("Traceback (cell lines)", 'File "<cell')):
+                break
+            count += 1
+    return count

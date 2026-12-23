@@ -95,7 +95,7 @@ def to_episode(episode_id: str, records: Path, gateway: RecordingGateway) -> Epi
     attach_errors(gateway.turns, records / "cells.jsonl")
     return Episode(episode_id, gateway.turns, gateway.images, {
         "instruction": result.get("instruction"), "success": result["success"],
-        "end": "prompt_too_long" if gateway.prompt_refused else result["end"],
+        "end": "prompt_too_long" if gateway.prompt_refused else "gave_up" if gateway.gave_up else result["end"],
         "steps": result["step"], "seconds": result["seconds"], "open_s": result["open_s"],
         "robot_calls": result["robot_calls"], "sampling": gateway.settings()})
 
