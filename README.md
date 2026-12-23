@@ -57,6 +57,48 @@ SAM 3's weights are gated: ask for access at
 $10 (4.5 hours) to the SFT result, plus about $2 for the pilot's own training and test. One Semi-OPD round:
 about $4 more, of which the training speed is still a guess. On Modal: about $13 and $3.
 
+## On a real SO-101
+
+The arm is played through the same tools the models were trained with, using only the camera on its gripper.
+`rua so101` sets it up and runs it, on the Mac the arm is plugged into. **It has only run on a simulated arm so
+far**, with a script in the model's place: set the first runs up as if it will do something unexpected.
+
+You need an SO-101 follower, a 1920x1080 wide-angle camera of 32x32 mm on the official wrist mount (it is set up
+for the InnoMaker U20CAM-1080P), a printed sheet, and a bowl and plate the size of LIBERO's or measured by you.
+
+```
+bash infra/setup_mac.sh && source .venv-mac/bin/activate
+HARNESS_ONLY=1 bash infra/setup_sim.sh
+alias arm='rua --config configs/so101.yaml so101'
+```
+
+1. **Joints.** If the arm was never calibrated with LeRobot: `lerobot-calibrate
+   --robot.type=so101_follower --robot.port=<port> --robot.id=<name>`. That file is found by itself.
+2. **Camera.** `arm cameras` saves a picture from each camera; set `so101.camera` in `configs/so101.yaml`.
+3. **Sheet.** `arm board` makes a PDF. Print it at 100 %, measure a square, tape it flat 25 cm in front of the arm.
+4. **Calibrate** (3 minutes): `arm calibrate --square-mm 33`. The motors are off and you move the hand over the
+   sheet; it takes 24 pictures. It finds the lens, the camera's place on the hand and the table's height, and says
+   how many millimetres off it is. Do it again whenever the camera or the arm has been moved.
+5. **Check:** `arm check --square-mm 33`. The arm moves: it looks at the table, then points at three corners
+   of the sheet. Go on when it is within 5 mm.
+6. **Play:** take the sheet away, measure your bowl and plate into `configs/so101.yaml`, put them 17 to 31 cm from
+   the arm's base with nothing under the folded arm, start SAM 3 (`play.sam3_url`), and
+
+   ```
+   arm play --model mlx:<folder> --task "pick up the black bowl and place it on the plate"
+   ```
+
+The arm moves at up to 12 cm/s, plans around the table and itself (not around other things), stops when it is held
+back, and lies down where it lay when the attempt ends. Ctrl-C stops it and holds it still until you have it in
+your hand. A solved attempt is one where the camera, looking again after the bowl was let go, sees it on the plate.
+Pictures, scripts and results are kept in `runs/so101/`.
+
+Two gaps: the SAM 3 service in this repo needs an NVIDIA GPU, and on a Mac the harness's sandbox for the model's
+scripts lacks the Linux kernel's protection (it still blocks imports and file access in Python).
+
+Without the arm: `bash infra/setup_so101_sim.sh`, start `python -m rua_vlm.robot.fake_sam3`, then
+`arm play --sim --model script:tests/scripts/so101_red_bowl.py --task "pick up the red bowl and place it on the plate"`.
+
 ## The code
 
 ```
@@ -64,6 +106,7 @@ rua_vlm/
   tasks.py       which episodes: tasks, starts, bowl colours
   robot/         Fast-RUA's harness and LIBERO, driven by any model, recording every reply
                  (-o play.gripper_only=true: one camera on the gripper, no depth, as on the SO-101)
+    so101/       the real arm: servos, motion, camera calibration, and a simulated stand-in
   render.py      messages -> prompt text        parsing.py   reply -> tool calls
   generate.py    model backends: SGLang, MLX, transformers, a fixed script
   rollout.py     many episodes at once, resumable

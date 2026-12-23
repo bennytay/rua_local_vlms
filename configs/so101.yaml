@@ -1,0 +1,14 @@
+# The real SO-101 with its gripper camera, on the Mac: rua --config configs/so101.yaml so101 ...
+# Everything else it can set is in rua_vlm/config.py (So101Config).
+inherit: study.yaml
+play:
+  gripper_only: true
+so101:
+  camera: 0                 # `so101 cameras` shows which number is the gripper's
+  bowl_rim: 0.056           # measure yours with a ruler, in metres: half the width across the rim ...
+  bowl_base: 0.026          # ... half the width of the foot ...
+  bowl_height: 0.053        # ... and from the table to the rim
+  plate_rim: 0.069
+  plate_base: 0.045
+  plate_height: 0.017
+  speed: 0.12               # m/s, half the simulator's

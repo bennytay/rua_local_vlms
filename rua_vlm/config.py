@@ -107,6 +107,31 @@ class MacConfig:
 
 
 @dataclass
+class So101Config:
+    """The real arm (robot/so101). Lengths in metres, positions from the arm's base: x forward, y left."""
+
+    port: str = ""  # the follower's USB port; "" = the only one there is
+    joint_calibration: str = ""  # LeRobot's file for this arm; "" = the only follower it has saved
+    camera: int = 0  # `rua so101 cameras` lists them
+    calibration: str = "data/so101/calibration.json"  # what `rua so101 calibrate` writes
+    # The bowl and plate, measured with a ruler: radius at the rim and of the foot, height from table to rim.
+    bowl_rim: float = 0.056
+    bowl_base: float = 0.026
+    bowl_height: float = 0.053
+    plate_rim: float = 0.069
+    plate_base: float = 0.045
+    plate_height: float = 0.017
+    work_x: tuple[float, ...] = (0.12, 0.34)  # the part of the table the look must show
+    work_y: tuple[float, ...] = (-0.17, 0.17)
+    speed: float = 0.12  # m/s at most
+    # Added to x in everything the model is told and says, so that the work area has the coordinates it had in
+    # training, where the arm was bigger and stood farther back.
+    shift_x: float = 0.35
+    step_limit: int = 220  # LIBERO-Spatial's budget, counted as the simulator would
+    output: str = "runs/so101"
+
+
+@dataclass
 class PricesConfig:
     """What one hour of each machine costs, for the cost projection. Refresh before renting.
 
@@ -133,6 +158,7 @@ class StudyConfig:
     distill: DistillConfig = field(default_factory=DistillConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     mac: MacConfig = field(default_factory=MacConfig)
+    so101: So101Config = field(default_factory=So101Config)
     prices: PricesConfig = field(default_factory=PricesConfig)
 
 

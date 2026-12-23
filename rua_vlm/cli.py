@@ -14,6 +14,7 @@
     rua check        assumptions to verify on a machine before a long run
     rua cost         measure speeds, project hours and dollars
     rua mac          MLX export and laptop timing
+    rua so101        the real arm: cameras, board, calibrate, check, play
 
 Every command takes `--config` (default configs/study.yaml) and `-o key.sub=value` overrides.
 Models are given as sglang:URL, mlx:PATH, hf:PATH or script:FILE.
@@ -180,6 +181,23 @@ def cmd_mac(args, cfg: StudyConfig) -> None:
         mlx.write_result(result, cfg.mac.output)
 
 
+def cmd_so101(args, cfg: StudyConfig) -> None:
+    from .robot.so101 import cli as so101
+
+    if args.action == "play" and not args.model:
+        raise SystemExit("so101 play needs --model")
+    if args.action == "cameras":
+        so101.cameras(cfg.so101)
+    elif args.action == "board":
+        so101.make_board(cfg.so101)
+    elif args.action == "calibrate":
+        so101.run_calibration(cfg.so101, args.square_mm)
+    elif args.action == "check":
+        so101.check(cfg.so101, args.square_mm)
+    else:
+        (so101.play_simulated if args.sim else so101.play_real)(cfg, args.model, args.task)
+
+
 # --- parser ----------------------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -228,6 +246,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--model", required=True, help="HF checkpoint (export) or MLX folder (bench)")
     s.add_argument("--episodes")
     s.add_argument("--label", default="")
+    s = command("so101", cmd_so101, "the real arm")
+    s.add_argument("action", choices=["cameras", "board", "calibrate", "check", "play"])
+    s.add_argument("--square-mm", type=float, default=33.0, help="calibrate, check: a square of the printed sheet, as measured")
+    s.add_argument("--model", help="play: as for eval")
+    s.add_argument("--task", default="pick up the black bowl and place it on the plate", help="play: what to do")
+    s.add_argument("--sim", action="store_true", help="play: on the simulated arm")
     return p
 
 
