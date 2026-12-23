@@ -55,10 +55,12 @@ def cmd_collect(args, cfg: StudyConfig) -> None:
 
 
 def cmd_practice(args, cfg: StudyConfig) -> None:
-    from .tasks import training_specs
+    from .tasks import NUM_TASKS, training_specs
 
+    # not the task that the teacher can't solve: it has nothing to teach there
+    tasks = [t for t in args.tasks or range(NUM_TASKS) if t not in cfg.collect.leave_out]
     specs = training_specs(cfg.distill.per_task, recoloured=cfg.distill.recoloured, offset=PRACTICE_OFFSET,
-                           tasks=args.tasks, seed=cfg.seed)
+                           tasks=tasks, seed=cfg.seed)
     _play(args, cfg, specs, cfg.distill.practice, "practice")
 
 

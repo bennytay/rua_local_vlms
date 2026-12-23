@@ -8,10 +8,10 @@
 Both take the prompt and the reply verbatim from the episode, so training sees exactly the text and
 images that were played. A sample carries only the images of its own prompt.
 
-A prompt holds the whole run so far, so the prompts of one run repeat each other. SFT therefore keeps one
-sample per run: the last clean turn, plus where in its prompt the earlier clean replies are. The model
-reads left to right, so learning them all in one pass is the same as learning each from its own prompt,
-for about a sixth of the computing.
+A prompt holds the whole run so far, so the prompts of one run repeat each other. `join_turns` therefore
+makes one sample per run: the last turn, plus where in its prompt the earlier replies are (and, for
+Semi-OPD, the teacher's scores of all of them). The model reads left to right, so learning them all in one
+pass is the same as learning each from its own prompt, for about a sixth of the computing.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import os
 import random
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -42,7 +42,7 @@ class Sample:
     target: str  # the reply, with its end-of-turn token
     meta: dict = field(default_factory=dict)
     earlier: list[tuple[int, int]] = field(default_factory=list)  # [start, end) in `prompt` of replies to learn too
-    # Teacher scores for the target tokens (Semi-OPD), from rua_vlm.train.teacher:
+    # Teacher scores for the T tokens to learn, earlier replies first (Semi-OPD), from rua_vlm.train.teacher:
     # target_ids [T], topk_ids [T, k], topk_logps [T, k], token_logps [T]
     teacher: dict | None = None
 
@@ -71,18 +71,29 @@ def sft_samples(episode: Episode, dropped: Counter | None = None) -> Iterator[Sa
     if not episode.success:
         dropped["episode failed"] += len(episode.turns)
         return
-    run = None
+    clean = []
     for i, turn in enumerate(episode.turns):
         reason = why_not_clean(turn)
         if reason:
             dropped[reason] += 1
-            continue
-        sample = _sample(episode, i)
-        if run and _continues(run, sample):
-            sample.earlier = [*run.earlier, (len(run.prompt), len(run.prompt) + len(run.target))]
+        else:
+            clean.append(_sample(episode, i))
+    yield from join_turns(clean)
+
+
+def join_turns(turns: Iterable[Sample]) -> Iterator[Sample]:
+    """One run's turns, in order, as few samples as possible: one, unless old images left the prompt."""
+    run = None
+    for turn in turns:
+        if run and _continues(run, turn):
+            both = None
+            if run.teacher and turn.teacher:
+                both = {k: np.concatenate([run.teacher[k], turn.teacher[k]]) for k in turn.teacher}
+            turn = replace(turn, teacher=both,
+                           earlier=[*run.earlier, (len(run.prompt), len(run.prompt) + len(run.target))])
         elif run:
             yield run
-        run = sample
+        run = turn
     if run:
         yield run
 

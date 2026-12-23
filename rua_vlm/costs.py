@@ -25,9 +25,9 @@ class Speeds:
 
     teacher_episodes_per_hour: float = 290.0
     student_episodes_per_hour: float = 119.0  # a student that keeps failing; a good one needs fewer replies
-    sft_samples_per_hour: float = 1800.0  # guess: 2,100 single replies an hour, scaled to whole runs
+    sft_samples_per_hour: float = 1550.0  # whole runs
     scored_turns_per_hour: float = 3584.0
-    distill_samples_per_hour: float = 1500.0  # guess: the trial's training stopped before it logged a speed
+    distill_samples_per_hour: float = 1500.0  # guess: whole runs, as in SFT
     sft_samples_per_teacher_run: float = 1.0
     turns_per_practice_run: float = 12.0  # guess: between the teacher's 6 and the barely trained student's 47
 
@@ -59,7 +59,7 @@ def project(cfg: StudyConfig, s: Speeds) -> tuple[list[Line], list[Line]]:
     runs = cfg.collect.per_task * (NUM_TASKS - len(cfg.collect.leave_out))
     attempts = (cfg.eval.per_task + cfg.eval.held_out_colour_per_task) * NUM_TASKS
     student_attempts = attempts + min(cfg.eval.per_task, cfg.eval.untrained_per_task) * NUM_TASKS
-    practice = cfg.distill.per_task * NUM_TASKS
+    practice = cfg.distill.per_task * (NUM_TASKS - len(cfg.collect.leave_out))
     turns = practice * s.turns_per_practice_run
     sft = [
         line(f"{runs} teacher runs", "gpu", runs / s.teacher_episodes_per_hour),
@@ -71,7 +71,7 @@ def project(cfg: StudyConfig, s: Speeds) -> tuple[list[Line], list[Line]]:
     semi_opd = [
         line(f"{practice} practice runs", "sim", practice / s.student_episodes_per_hour),
         line("teacher scoring and training", "gpu",
-             turns / s.scored_turns_per_hour + turns * cfg.distill.epochs / s.distill_samples_per_hour),
+             turns / s.scored_turns_per_hour + practice * cfg.distill.epochs / s.distill_samples_per_hour),
         line(f"test the Semi-OPD 2B ({attempts} attempts)", "sim", attempts / s.student_episodes_per_hour),
     ]
     return sft, semi_opd

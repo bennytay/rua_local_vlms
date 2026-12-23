@@ -127,6 +127,12 @@ def test_the_student_step_stops_if_an_install_failed(checkout):
     assert out.returncode == 1 and "an install failed" in out.stderr
 
 
+def test_the_semi_opd_step_ends_with_the_tests(checkout):
+    calls = _run(checkout, "semi_opd")
+    assert _served(calls) == ["checkpoints/sft/final", "Haodong082399/Fast-RUA-27B-RL", "checkpoints/semi_opd/final"]
+    assert [c.split()[3] for c in calls if c.startswith("rua")] == ["practice", "score", "train", "eval", "report", "report"]
+
+
 def _served(calls):
     return [c.split()[1] for c in calls if c.startswith("serve")]
 

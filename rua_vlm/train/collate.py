@@ -50,21 +50,22 @@ class SampleEncoder:
             self.skipped += 1
             log.debug("skip %s: %d tokens > %d", sample.key, n, self.max_seq_len)
             return None
-        if sample.teacher is not None and list(sample.teacher["target_ids"]) != target:
-            # Teacher and student tokenised the reply differently: no aligned signal.
-            self.misaligned += 1
-            log.debug("skip %s: teacher/student target tokens differ", sample.key)
-            return None
         labels = self._earlier_labels(sample, prompt_ids)
         if labels is None:
             self.misaligned += 1
             log.debug("skip %s: an earlier reply has other tokens inside the prompt", sample.key)
             return None
+        labels += target
+        if sample.teacher is not None and list(sample.teacher["target_ids"]) != [t for t in labels if t != IGNORE]:
+            # Teacher and student tokenised a reply differently: no aligned signal.
+            self.misaligned += 1
+            log.debug("skip %s: teacher/student target tokens differ", sample.key)
+            return None
         vision = {k: v for k, v in prompt.items() if k not in ("input_ids", "attention_mask", "token_type_ids",
                                                                "mm_token_type_ids")}
         mm = prompt.get("mm_token_type_ids")
         mm = mm[0].tolist() + [0] * len(target) if mm is not None else None
-        return Encoded(sample.key, prompt_ids + target, labels + target, vision, sample.teacher, mm)
+        return Encoded(sample.key, prompt_ids + target, labels, vision, sample.teacher, mm)
 
     def _earlier_labels(self, sample: Sample, prompt_ids: list[int]) -> list[int] | None:
         """The prompt's labels: IGNORE except on the earlier replies. None if a reply's tokens inside the

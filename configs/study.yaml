@@ -29,10 +29,12 @@ sft:
   grad_accum: 2
   max_seq_len: 32768
 
-distill:                    # Semi-OPD, only if SFT leaves a clear gap
-  per_task: 50
-  epochs: 2
-  lr: 1.0e-6
+distill:                    # one small Semi-OPD round, as an ablation: SFT was already within 5 points
+  per_task: 11              # x 9 tasks
+  epochs: 3
+  lr: 5.0e-6                # half of SFT's: only ~150 steps
+  batch_size: 2             # whole runs, about 15 replies
+  grad_accum: 1
   scoring_concurrency: 6    # 6 beat 16 with a 27B teacher (cost test, 2026-12-21)
 
 eval:
