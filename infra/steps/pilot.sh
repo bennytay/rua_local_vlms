@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Is it worth paying for the whole study? Trains the 2B on the first 100 teacher runs and tests it 50 times.
+# Is it worth paying for the whole study? Trains the 2B on the first 100 teacher runs and tests it 30 times.
 # The runs count towards the study's ~500. Exits with code 3 if the 2B solves 5% or less.
 export CONFIG=${CONFIG:-configs/pilot.yaml}
 source "$(dirname "$0")/common.sh"

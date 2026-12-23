@@ -35,8 +35,9 @@ distill:                    # Semi-OPD, only if SFT leaves a clear gap
   scoring_concurrency: 6    # 6 beat 16 with a 27B teacher (cost test, 2026-12-21)
 
 eval:
-  per_task: 20              # 200 attempts per model
-  held_out_colour_per_task: 5
+  per_task: 10              # 100 attempts per model; if the result is too close to call, 20 adds the next 100
+  held_out_colour_per_task: 2
+  untrained_per_task: 3     # the untrained 2B only: it solves next to nothing, slowly
 
 prices:                     # RunPod community cloud, checked 2026-12-22; refresh before renting
   provider: runpod

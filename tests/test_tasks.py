@@ -19,9 +19,10 @@ def test_a_run_cut_short_covers_all_tasks():
     assert {s.task for s in training_specs(55, recoloured=0.4)[:10]} == set(range(10))
 
 
-def test_evaluation_is_200_attempts_on_stored_starts():
+def test_evaluation_is_on_stored_starts_and_grows():
     specs = eval_specs(20)
     assert len({s.id for s in specs}) == 200 and not any(s.training for s in specs)
+    assert specs[:100] == eval_specs(10)  # asking for more later keeps the attempts already played
 
 
 def test_bad_specs_are_refused():

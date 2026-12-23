@@ -58,14 +58,15 @@ def project(cfg: StudyConfig, s: Speeds) -> tuple[list[Line], list[Line]]:
 
     runs = cfg.collect.per_task * NUM_TASKS
     attempts = (cfg.eval.per_task + cfg.eval.held_out_colour_per_task) * NUM_TASKS
+    student_attempts = attempts + min(cfg.eval.per_task, cfg.eval.untrained_per_task) * NUM_TASKS
     practice = cfg.distill.per_task * NUM_TASKS
     turns = practice * s.turns_per_practice_run
     sft = [
         line(f"{runs} teacher runs", "gpu", runs / s.teacher_episodes_per_hour),
         line(f"test the 27B ({attempts} attempts)", "gpu", attempts / s.teacher_episodes_per_hour, start=False),
         line("SFT", "gpu", runs * s.clean_turns_per_teacher_run * cfg.sft.epochs / s.sft_samples_per_hour, start=False),
-        line(f"test the untrained and the SFT 2B ({2 * attempts} attempts)", "sim",
-             2 * attempts / s.student_episodes_per_hour),
+        line(f"test the untrained and the SFT 2B ({student_attempts} attempts)", "sim",
+             student_attempts / s.student_episodes_per_hour),
     ]
     semi_opd = [
         line(f"{practice} practice runs", "sim", practice / s.student_episodes_per_hour),

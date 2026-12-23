@@ -4,7 +4,7 @@
     rua samples      clean turns of its successful runs            -> data/sft_samples
     rua lengths      how long the prompts and replies are
     rua train sft    fine-tune the 2B on them                      -> checkpoints/sft
-    rua eval         any model on the same 200 starts, plus the held-out colour -> runs/eval/<label>
+    rua eval         any model on the same 100 starts, plus the held-out colour -> runs/eval/<label>
     rua report       results tables, and what the plan says to do next
 
     rua practice     only if SFT falls short: the student plays    -> data/practice_runs
@@ -65,8 +65,10 @@ def cmd_eval(args, cfg: StudyConfig) -> None:
     from .tasks import HELD_OUT_COLOUR, eval_specs
 
     root = Path(cfg.eval.output) / args.label
-    _play(args, cfg, eval_specs(cfg.eval.per_task, tasks=args.tasks), str(root / "black"), args.label)
-    if cfg.eval.held_out_colour_per_task:
+    untrained = args.label == "untrained"
+    per_task = min(cfg.eval.per_task, cfg.eval.untrained_per_task) if untrained else cfg.eval.per_task
+    _play(args, cfg, eval_specs(per_task, tasks=args.tasks), str(root / "black"), args.label)
+    if not untrained and cfg.eval.held_out_colour_per_task:
         specs = eval_specs(cfg.eval.held_out_colour_per_task, colour=HELD_OUT_COLOUR, tasks=args.tasks)
         _play(args, cfg, specs, str(root / "held_out_colour"), args.label)
 

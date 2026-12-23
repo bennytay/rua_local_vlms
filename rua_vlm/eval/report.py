@@ -69,6 +69,8 @@ def verdict(teacher: Tally, student: Tally) -> str:
         return line + "The student barely solves anything: check the data and format before spending more, or try the 4B."
     if gap <= CLOSE_ENOUGH:
         return line + "Within 5 points: stop here, SFT was enough."
+    if low <= CLOSE_ENOUGH:
+        return line + "Behind, but too close to call: raise eval.per_task to 20 and run the tests again, which adds 100 each."
     return line + "Clearly behind but solving some: run one Semi-OPD round and test again."
 
 
