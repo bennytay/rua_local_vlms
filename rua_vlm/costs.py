@@ -21,15 +21,16 @@ from .tasks import NUM_TASKS
 
 @dataclass
 class Speeds:
-    """Defaults: the trial and early check on A100s, 2026-12-22 and 23, except those marked as guesses."""
+    """Defaults: measured on A100s, 2026-12-22 and 23 (the trial and the full run), except the guess."""
 
     teacher_episodes_per_hour: float = 290.0
-    student_episodes_per_hour: float = 119.0  # a student that keeps failing; a good one needs fewer replies
+    student_episodes_per_hour: float = 530.0  # after SFT
+    untrained_episodes_per_hour: float = 119.0  # it keeps failing, so it plays up to 60 turns
     sft_samples_per_hour: float = 1550.0  # whole runs
     scored_turns_per_hour: float = 3584.0
     distill_samples_per_hour: float = 1500.0  # guess: whole runs, as in SFT
     sft_samples_per_teacher_run: float = 1.0
-    turns_per_practice_run: float = 12.0  # guess: between the teacher's 6 and the barely trained student's 47
+    turns_per_practice_run: float = 10.0  # the SFT student in its test
 
     @classmethod
     def load(cls, path: str | Path | None) -> tuple[Speeds, list[str]]:
@@ -58,15 +59,15 @@ def project(cfg: StudyConfig, s: Speeds) -> tuple[list[Line], list[Line]]:
 
     runs = cfg.collect.per_task * (NUM_TASKS - len(cfg.collect.leave_out))
     attempts = (cfg.eval.per_task + cfg.eval.held_out_colour_per_task) * NUM_TASKS
-    student_attempts = attempts + min(cfg.eval.per_task, cfg.eval.untrained_per_task) * NUM_TASKS
+    untrained = min(cfg.eval.per_task, cfg.eval.untrained_per_task) * NUM_TASKS
     practice = cfg.distill.per_task * (NUM_TASKS - len(cfg.collect.leave_out))
     turns = practice * s.turns_per_practice_run
     sft = [
         line(f"{runs} teacher runs", "gpu", runs / s.teacher_episodes_per_hour),
         line(f"test the 27B ({attempts} attempts)", "gpu", attempts / s.teacher_episodes_per_hour, start=False),
         line("SFT", "gpu", runs * s.sft_samples_per_teacher_run * cfg.sft.epochs / s.sft_samples_per_hour, start=False),
-        line(f"test the untrained and the SFT 2B ({student_attempts} attempts)", "sim",
-             student_attempts / s.student_episodes_per_hour),
+        line(f"test the untrained and the SFT 2B ({untrained} + {attempts} attempts)", "sim",
+             untrained / s.untrained_episodes_per_hour + attempts / s.student_episodes_per_hour),
     ]
     semi_opd = [
         line(f"{practice} practice runs", "sim", practice / s.student_episodes_per_hour),

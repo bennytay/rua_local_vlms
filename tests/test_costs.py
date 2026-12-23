@@ -10,7 +10,7 @@ from tests.helpers import episode
 def test_projection_names_the_speeds_it_did_not_measure(tmp_path):
     cfg = load_config("configs/study.yaml")
     sft, semi_opd = costs.project(cfg, costs.Speeds())
-    assert 3 < sum(ln.dollars for ln in sft) < 60 and 5 < sum(ln.dollars for ln in semi_opd) < 40
+    assert 3 < sum(ln.dollars for ln in sft) < 60 and 2 < sum(ln.dollars for ln in semi_opd) < 40
     speeds = tmp_path / "speeds.json"
     speeds.write_text(json.dumps({"teacher_episodes_per_hour": 30.0}))
     text = costs.render(cfg, *costs.Speeds.load(speeds))

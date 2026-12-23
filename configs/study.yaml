@@ -42,8 +42,8 @@ eval:
   held_out_colour_per_task: 2
   untrained_per_task: 3     # the untrained 2B only: it solves next to nothing, slowly
 
-prices:                     # RunPod community cloud, checked 2026-12-22; refresh before renting
+prices:                     # RunPod secure cloud, 2026-12-23 (see infra/runpod/pod.json); refresh before renting
   provider: runpod
-  gpu_per_hour: 1.39
+  gpu_per_hour: 2.19
   sim_machine: the same A100   # one pod for everything: 4090s ($0.34) were out of stock, and one setup is simpler
-  sim_per_hour: 1.39
+  sim_per_hour: 2.19
