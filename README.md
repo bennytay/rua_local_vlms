@@ -92,7 +92,8 @@ alias arm='rua --config configs/so101.yaml so101'
 
 The arm moves at up to 12 cm/s, plans around the table and itself (not around other things), stops when it is held
 back, and lies down where it lay when the attempt ends. Ctrl-C stops it and holds it still until you have it in
-your hand. A solved attempt is one where the camera, looking again after the bowl was let go, sees it on the plate.
+your hand. A solved attempt is one where the camera, looking again after the bowl was let go, sees it on the plate. It
+looks for what the task names ("the black bowl"), so give the colour. An attempt ends after 8 failed scripts in a row.
 Pictures, scripts and results are kept in `runs/so101/`.
 
 On a 16 GB M2 Air a step of the 2B takes 4.0 s in 4-bit, 4.9 s in 8-bit and 6.6 s in bf16 beside SAM 3, which adds

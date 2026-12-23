@@ -87,8 +87,8 @@ class Replies:
         return Generation(text=reply, prompt_tokens=len(text), completion_tokens=5, finish_reason="stop")
 
 
-def _play(generator, tiny_model_path, tmp_path):
-    gw = RecordingGateway(generator, PromptRenderer(tiny_model_path), Sampling(seed=7))
+def _play(generator, tiny_model_path, tmp_path, give_up_after=None):
+    gw = RecordingGateway(generator, PromptRenderer(tiny_model_path), Sampling(seed=7), give_up_after)
     run = play_session(ToySession(), gw, PlayConfig(sam3_url=""), tmp_path)
     return to_episode("toy", run.rec.dir, gw), gw
 
@@ -110,6 +110,12 @@ def test_an_episode_records_what_the_model_saw_and_wrote(tiny_model_path, tmp_pa
     assert e.turns[0].prompt.endswith("<think>\n\n</think>\n\n")
     seeds = [s.seed for _, _, s in generator.prompts]
     assert len(set(seeds)) == 3
+
+
+def test_an_attempt_ends_when_every_script_fails(tiny_model_path, tmp_path):
+    bad, good = python_call("undefined_name"), python_call("robot.look()")
+    e, _ = _play(Replies(bad, good, bad, python_call("robot.look(")), tiny_model_path, tmp_path, give_up_after=2)
+    assert not e.success and e.meta["end"] == "gave_up" and len(e.turns) == 4
 
 
 def test_a_cut_off_script_moves_nothing(tiny_model_path, tmp_path):
