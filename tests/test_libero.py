@@ -4,13 +4,15 @@ Skipped unless infra/setup_sim.sh has run (or RUA_HARNESS_ROOT, RUA_LIBERO_PYTHO
 point at an install). About a minute on one CPU core.
 """
 
+import os
+import subprocess
 import threading
 from pathlib import Path
 
 import pytest
 
 try:
-    from rua_vlm.robot.harness import SimInstall
+    from rua_vlm.robot.harness import HARNESS, SimInstall
 
     SimInstall.find()
 except (ImportError, FileNotFoundError) as exc:
@@ -50,3 +52,15 @@ def test_a_scripted_robot_puts_a_red_bowl_on_the_plate_and_becomes_training_data
 def test_the_live_check_passes(cfg):
     ok, detail = check_episode(cfg)
     assert ok, detail
+
+
+@pytest.mark.parametrize("task", [4, 7, 9])  # a bowl starts in the cabinet's drawer, on the stove, on the cabinet
+def test_training_layouts_look_like_the_stored_ones(task):
+    """Up to 2026-12-23 the bowls on fixtures landed up to 70 cm off, and the 27B failed those tasks."""
+    sim = SimInstall.find()
+    run = f'. "{sim.env_file}"; exec "{sim.python}" "{SCRIPT.parent / "layouts.py"}" {task}'
+    path = f"{HARNESS / 'src'}:{Path(__file__).parents[1]}"
+    out = subprocess.run(["bash", "-c", run], capture_output=True, text=True, timeout=300,
+                         env={**os.environ, "PYTHONPATH": path})
+    lines = [x for x in out.stdout.splitlines() if x.startswith("outside")]
+    assert lines and float(lines[0].split()[2]) < 0.03, lines or out.stderr[-2000:]
