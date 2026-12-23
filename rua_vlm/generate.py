@@ -3,7 +3,7 @@
 | spec                     | where                          | notes                                    |
 |--------------------------|--------------------------------|------------------------------------------|
 | `sglang:http://host:port`| cloud GPUs, teacher or student | `/generate` with raw text                |
-| `mlx:/path/to/model`     | the Mac                        | in-process mlx-vlm                       |
+| `mlx:/path/to/model`     | the Mac                        | in-process mlx-vlm (generate_mlx.py)     |
 | `hf:/path/or/hub-id`     | anywhere with torch            | slow reference                           |
 | `script:/path/to/file.py`| tests                          | the file's cells (split at `# %%`), one a turn |
 
@@ -85,46 +85,6 @@ class SGLangGenerator:
         )
 
 
-class MLXGenerator:
-    """mlx-vlm on Apple silicon. Streams so time-to-first-token is measured, not estimated."""
-
-    def __init__(self, model_path: str):
-        from mlx_vlm import load
-
-        self.model, self.processor = load(model_path)
-
-    def generate(self, text: str, images: list[bytes], sampling: Sampling) -> Generation:
-        import io
-
-        from mlx_vlm import stream_generate
-        from PIL import Image
-
-        pil = [Image.open(io.BytesIO(b)).convert("RGB") for b in images]
-        start = time.perf_counter()
-        ttft, pieces, last = None, [], None
-        for chunk in stream_generate(self.model, self.processor, text, image=pil or None,
-                                     max_tokens=sampling.max_new_tokens, temperature=sampling.temperature,
-                                     top_p=sampling.top_p):
-            if ttft is None:
-                ttft = time.perf_counter() - start
-            pieces.append(chunk.text)
-            last = chunk
-            if any(s in "".join(pieces[-4:]) for s in sampling.stop):
-                break
-        out = "".join(pieces)
-        for s in sampling.stop:
-            out = out.split(s, 1)[0]
-        return Generation(
-            text=out,
-            prompt_tokens=getattr(last, "prompt_tokens", None),
-            completion_tokens=getattr(last, "generation_tokens", None),
-            latency_s=time.perf_counter() - start,
-            ttft_s=ttft,
-            finish_reason="stop" if last is not None and getattr(last, "generation_tokens", 0) < sampling.max_new_tokens
-            else "length",
-        )
-
-
 class HFGenerator:
     """transformers `generate`; slow, but needs nothing beyond torch."""
 
@@ -180,6 +140,8 @@ def make_generator(spec: str) -> Generator:
     if kind == "sglang":
         return SGLangGenerator(target)
     if kind == "mlx":
+        from .generate_mlx import MLXGenerator
+
         return MLXGenerator(target)
     if kind == "script":
         return ScriptGenerator(target)

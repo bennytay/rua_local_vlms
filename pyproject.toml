@@ -32,7 +32,8 @@ dependencies = [
 train = ["torch>=2.5", "torchvision", "accelerate>=1.0", "safetensors>=0.4",
          "flash-linear-attention>=0.6; sys_platform == 'linux'"]
 # SGLang and SAM 3 get their own environments; see infra/setup_gpu.sh.
-mac = ["mlx-vlm>=0.3", "psutil>=5.9"]
+# Exact versions: generate_mlx.py and robot/sam3_mac.py use mlx-vlm's insides.
+mac = ["mlx==0.33.0", "mlx-vlm==0.8.6", "psutil>=5.9"]
 # The real arm (rua so101)
 so101 = ["feetech-servo-sdk>=1.0", "pyserial>=3.5"]
 # Laptop side of the Modal runs (infra/modal_app.py).

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from dataclasses import replace
 
@@ -48,6 +49,13 @@ class RecordingGateway:
         usage = {"prompt": out.prompt_tokens or 0, "completion": out.completion_tokens or 0}
         return Reply(text=parsed.content, calls=calls, finish_reason=out.finish_reason, usage=usage,
                      reasoning=parsed.reasoning or None, seconds=time.monotonic() - start)
+
+    def preread(self, system: str, tools: list[dict]) -> None:
+        """Let a generator that remembers what it read (the Mac's) read what every prompt starts with."""
+        if hasattr(self.generator, "preread"):
+            a, b = (self.renderer.render([{"role": "system", "content": system}, {"role": "user", "content": text}], tools)[0]
+                    for text in ("a", "b"))
+            self.generator.preread(os.path.commonprefix([a, b]))
 
     def _generate(self, prompt: str, images: list[bytes], deadline: float | None):
         sampling = self.sampling

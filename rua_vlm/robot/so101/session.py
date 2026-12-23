@@ -20,6 +20,7 @@ from .. import harness  # noqa: F401  (puts rua_harness on the path)
 from rua_harness.benches import armhost  # isort: skip
 from rua_harness.benches.libero.session import LiberoSession  # isort: skip
 from rua_harness.kernel import host as kernel  # isort: skip
+from rua_harness.runtime import card  # isort: skip
 from rua_harness.vision.cameras import Camera  # isort: skip
 from rua_harness.vision.rgbd import DepthView  # isort: skip
 
@@ -131,6 +132,8 @@ def play(server: So101Server, gateway, play_cfg: PlayConfig, cfg: So101Config, i
     check_sam3(play_cfg.sam3_url)
     folder.mkdir(parents=True, exist_ok=True)
     session = So101Session(server, cfg, instruction)
+    # before the arm moves: on the Mac this takes 15 s, or as much of the first step
+    gateway.preread(card.system_prompt(session.prompt_folder(), variant=session.prompt_variant()), session.tools())
     run = play_session(session, gateway, play_cfg, folder)
     episode = to_episode(folder.name, run.rec.dir, gateway)
     if not session.perception:

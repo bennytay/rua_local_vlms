@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import platform
 import random
 import statistics
@@ -20,7 +21,8 @@ from pathlib import Path
 
 from ..config import StudyConfig
 from ..episodes import read_episodes
-from ..generate import MLXGenerator, Sampling
+from ..generate import Sampling
+from ..generate_mlx import MLXGenerator
 
 log = logging.getLogger(__name__)
 
@@ -50,10 +52,11 @@ def machine_info() -> dict:
 
 
 def sample_prompts(episodes_dir: str, n: int, seed: int = 0) -> list[tuple[str, list[bytes]]]:
-    """(prompt, images) of real turns, spread over the runs and over early and late turns."""
-    pairs = [(t.prompt, e.turn_images(t)) for e in read_episodes(episodes_dir) for t in e.turns]
-    random.Random(seed).shuffle(pairs)
-    return pairs[:n]
+    """(prompt, images) of whole runs, picked at random and in the order they were played: a step's time
+    depends on what the model remembers of the steps before it."""
+    episodes = list(read_episodes(episodes_dir))
+    random.Random(seed).shuffle(episodes)
+    return [(t.prompt, e.turn_images(t)) for e in episodes for t in e.turns][:n]
 
 
 def bench(cfg: StudyConfig, mlx_path: str, episodes_dir: str, *, n: int = 100, warmup: int = 3, label: str = "") -> dict:
@@ -63,6 +66,7 @@ def bench(cfg: StudyConfig, mlx_path: str, episodes_dir: str, *, n: int = 100, w
     sampling = Sampling(temperature=cfg.play.temperature, top_p=cfg.play.top_p,
                         max_new_tokens=cfg.play.max_new_tokens, seed=0)
     prompts = sample_prompts(episodes_dir, n + warmup)
+    gen.preread(os.path.commonprefix([text for text, _ in prompts]))
     if hasattr(mx, "reset_peak_memory"):
         mx.reset_peak_memory()
     calls = []
