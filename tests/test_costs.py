@@ -10,7 +10,7 @@ from tests.helpers import episode
 def test_projection_names_the_speeds_it_did_not_measure(tmp_path):
     cfg = load_config("configs/study.yaml")
     sft, semi_opd = costs.project(cfg, costs.Speeds())
-    assert 5 < sum(ln.dollars for ln in sft) < 60 and 5 < sum(ln.dollars for ln in semi_opd) < 40
+    assert 3 < sum(ln.dollars for ln in sft) < 60 and 5 < sum(ln.dollars for ln in semi_opd) < 40
     speeds = tmp_path / "speeds.json"
     speeds.write_text(json.dumps({"teacher_episodes_per_hour": 30.0}))
     text = costs.render(cfg, *costs.Speeds.load(speeds))
@@ -33,5 +33,5 @@ def test_measure_reads_what_the_run_through_left(tmp_path):
     (tmp_path / "scored" / "scoring_stats.json").write_text('{"turns": 100, "wall_s": 360, "episodes": 10}')
     assert costs.measure(cfg) == {
         "teacher_episodes_per_hour": 360.0,  # 6 at once, a minute each
-        "clean_turns_per_teacher_run": 2.0, "sft_samples_per_hour": 5000.0,
+        "sft_samples_per_teacher_run": 2.0, "sft_samples_per_hour": 5000.0,
         "scored_turns_per_hour": 1000.0, "turns_per_practice_run": 10.0}

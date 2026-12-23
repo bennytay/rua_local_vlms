@@ -44,9 +44,9 @@ def test_a_scripted_robot_puts_a_red_bowl_on_the_plate_and_becomes_training_data
     assert counts["succeeded"] == 1
     (episode,) = read_episodes(tmp_path / "runs")
     assert "red bowl" in episode.meta["instruction"] and 0 < episode.meta["steps"] < 220
-    assert write_samples(sft_samples(episode), str(tmp_path / "samples")) == 3
-    first = min(read_samples(str(tmp_path / "samples")), key=lambda s: s.turn)
-    assert "akita red bowl next to the ramekin" in first.prompt and len(first.images) == 2
+    assert write_samples(sft_samples(episode), str(tmp_path / "samples")) == 1  # the whole run
+    (sample,) = read_samples(str(tmp_path / "samples"))
+    assert len(sample.earlier) == 2 and "akita red bowl next to the ramekin" in sample.prompt and len(sample.images) >= 2
 
 
 def test_the_live_check_passes(cfg):

@@ -18,14 +18,15 @@ play:                       # Fast-RUA's own LIBERO evaluation settings, for eve
   workers: 6
 
 collect:
-  per_task: 55              # x 10 tasks, for ~500 successful runs
+  per_task: 55              # x 9 tasks, for ~500 successful runs
+  leave_out: [4]            # the drawer task: the 27B solved 0 of 10 there, 90 of 90 elsewhere. Still tested
   recoloured: 0.4           # red, blue or yellow bowl; green is held out for testing
 
 sft:
-  epochs: 3
+  epochs: 4
   lr: 1.0e-5
-  batch_size: 2             # x grad_accum = 16; long prompts, so check memory in the one-task run
-  grad_accum: 8
+  batch_size: 2             # x grad_accum = 4 whole runs, about 25 replies
+  grad_accum: 2
   max_seq_len: 32768
 
 distill:                    # Semi-OPD, only if SFT leaves a clear gap

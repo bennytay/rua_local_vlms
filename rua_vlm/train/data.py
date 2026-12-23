@@ -1,6 +1,6 @@
 """Streaming encoded batches from sample shards into the trainer.
 
-Samples vary a lot in length (a turn early in an episode vs one with 12 exchanges of history), and
+Samples vary a lot in length (a run solved in 5 turns vs one that took 15), and
 a batch is padded to its longest sample. So each worker gathers `bucket_batches` batches' worth of
 encoded samples, sorts them by length, cuts them into batches and yields those batches in random
 order: padding drops sharply while the data order stays random at the batch level.

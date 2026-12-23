@@ -21,14 +21,14 @@ from .tasks import NUM_TASKS
 
 @dataclass
 class Speeds:
-    """Defaults: the one-task trial on a Modal A100, 2026-12-22, except the two marked as guesses."""
+    """Defaults: the trial and early check on A100s, 2026-12-22 and 23, except those marked as guesses."""
 
-    teacher_episodes_per_hour: float = 330.0
+    teacher_episodes_per_hour: float = 290.0
     student_episodes_per_hour: float = 119.0  # a student that keeps failing; a good one needs fewer replies
-    sft_samples_per_hour: float = 3400.0
+    sft_samples_per_hour: float = 1800.0  # guess: 2,100 single replies an hour, scaled to whole runs
     scored_turns_per_hour: float = 3584.0
     distill_samples_per_hour: float = 1500.0  # guess: the trial's training stopped before it logged a speed
-    clean_turns_per_teacher_run: float = 6.3
+    sft_samples_per_teacher_run: float = 1.0
     turns_per_practice_run: float = 12.0  # guess: between the teacher's 6 and the barely trained student's 47
 
     @classmethod
@@ -56,7 +56,7 @@ def project(cfg: StudyConfig, s: Speeds) -> tuple[list[Line], list[Line]]:
         hours += p.setup_hours if start else 0.0
         return Line(step, machine, hours, hours * (p.gpu_per_hour if machine == "gpu" else p.sim_per_hour))
 
-    runs = cfg.collect.per_task * NUM_TASKS
+    runs = cfg.collect.per_task * (NUM_TASKS - len(cfg.collect.leave_out))
     attempts = (cfg.eval.per_task + cfg.eval.held_out_colour_per_task) * NUM_TASKS
     student_attempts = attempts + min(cfg.eval.per_task, cfg.eval.untrained_per_task) * NUM_TASKS
     practice = cfg.distill.per_task * NUM_TASKS
@@ -64,7 +64,7 @@ def project(cfg: StudyConfig, s: Speeds) -> tuple[list[Line], list[Line]]:
     sft = [
         line(f"{runs} teacher runs", "gpu", runs / s.teacher_episodes_per_hour),
         line(f"test the 27B ({attempts} attempts)", "gpu", attempts / s.teacher_episodes_per_hour, start=False),
-        line("SFT", "gpu", runs * s.clean_turns_per_teacher_run * cfg.sft.epochs / s.sft_samples_per_hour, start=False),
+        line("SFT", "gpu", runs * s.sft_samples_per_teacher_run * cfg.sft.epochs / s.sft_samples_per_hour, start=False),
         line(f"test the untrained and the SFT 2B ({student_attempts} attempts)", "sim",
              student_attempts / s.student_episodes_per_hour),
     ]
@@ -98,7 +98,7 @@ def _measure(cfg: StudyConfig) -> Iterator[tuple[str, float]]:
     if metas := _metas(cfg.collect.output):
         yield "teacher_episodes_per_hour", _episodes_per_hour(metas, cfg.play.workers)
         if _has_shards(cfg.sft.samples):
-            yield "clean_turns_per_teacher_run", count_samples(cfg.sft.samples) / len(metas)
+            yield "sft_samples_per_teacher_run", count_samples(cfg.sft.samples) / len(metas)
     if metas := _metas(cfg.distill.practice):
         yield "student_episodes_per_hour", _episodes_per_hour(metas, cfg.play.workers)
     stats_file = Path(cfg.distill.scored) / "scoring_stats.json"

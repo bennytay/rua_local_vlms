@@ -175,13 +175,10 @@ class Trainer:
 
 
 def sft_loss(model, inputs: dict, meta: dict) -> tuple[torch.Tensor, dict]:
-    """Cross-entropy on target tokens only, computing logits for the last positions only."""
-    from .collate import target_ids, target_positions
+    """Cross-entropy on target tokens only."""
+    from .collate import predict_targets
 
-    keep = max(meta["target_lens"]) + 1
-    logits = model(**inputs, logits_to_keep=keep).logits
-    rows = target_positions(logits, meta["target_lens"])
-    labels = target_ids(meta["labels"], meta["target_lens"]).to(rows.device)
+    rows, labels = predict_targets(model, inputs, meta["labels"])
     loss = torch.nn.functional.cross_entropy(rows.float(), labels)
     with torch.no_grad():
         acc = (rows.argmax(-1) == labels).float().mean()
