@@ -169,6 +169,23 @@ def test_trainer_resumes_from_last_checkpoint(encoder, tmp_path):
     assert third.step == 0
 
 
+def test_a_checkpoint_that_cannot_be_written_does_not_stop_training(encoder, tmp_path, monkeypatch, caplog):
+    """Probably what ended the full run on 2026-12-23, an hour into SFT."""
+    batch = collate([encoder.encode(s) for s in _samples()], pad_id=0)
+    cfg = LoopConfig(grad_accum=1, total_steps=5, checkpoint_minutes=1e-9)
+    trainer = Trainer(ToyLM(), encoder.processor.tokenizer, sft_loss, cfg, tmp_path)
+    real = torch.save
+
+    def full_disk(obj, path, *args, **kwargs):
+        if "last" in str(path):
+            raise RuntimeError("[enforce fail] file write failed")
+        return real(obj, path, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "save", full_disk)
+    trainer.fit([batch] * 5)
+    assert trainer.done and "no resumable checkpoint" in caplog.text and not (tmp_path / "last.tmp").exists()
+
+
 def test_cosine_lr():
     assert cosine_lr(0, 100, 10, 1.0) == pytest.approx(0.1)
     assert cosine_lr(10, 100, 10, 1.0) == pytest.approx(1.0)
