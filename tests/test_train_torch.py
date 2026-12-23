@@ -12,6 +12,7 @@ from rua_vlm.data.samples import Sample, read_samples, rollout_samples, sft_samp
 from rua_vlm.episodes import EpisodeWriter  # noqa: E402
 from rua_vlm.render import PromptRenderer  # noqa: E402
 from rua_vlm.train.collate import IGNORE, SampleEncoder, collate, predict_targets  # noqa: E402
+from rua_vlm.train.distill import make_distill_loss  # noqa: E402
 from rua_vlm.train.losses import forward_kl_topk, reverse_kl_sampled, topk_overlap  # noqa: E402
 from rua_vlm.train.teacher import (  # noqa: E402
     HFScorer,
@@ -113,6 +114,29 @@ def test_learning_a_run_at_once_equals_learning_its_turns(encoder):
         inputs, meta = collate([encoder.encode(Sample(e.id, i, t.prompt, e.turn_images(t), t.reply + "<|im_end|>"))], pad_id=0)
         (sft_loss(model, inputs, meta)[0] * meta["target_lens"][0]).backward()
         tokens += meta["target_lens"][0]
+    assert torch.allclose(at_once, model.out.weight.grad / tokens, atol=1e-6)
+
+
+def test_distilling_a_run_at_once_equals_distilling_its_turns(encoder, fake_processor, tmp_path):
+    e, model = _run(), ToyLM()
+    with EpisodeWriter(tmp_path / "eps") as w:
+        w.write(e)
+    torch.manual_seed(1)
+    scorer, loss = HFScorer(ToyLM(), fake_processor, top_k=4), make_distill_loss("forward_kl_topk", clip=10.0, renormalize=True)
+    stats = score_rollouts(str(tmp_path / "eps"), str(tmp_path / "scored"), scorer=scorer)
+    (sample,) = read_samples(str(tmp_path / "scored"))
+    assert stats["turns"] == 4 and stats["samples"] == 1 and len(sample.earlier) == 3
+    inputs, meta = collate([encoder.encode(sample)], pad_id=0)
+    loss(model, inputs, meta)[0].backward()
+    at_once = model.out.weight.grad.clone()
+    model.zero_grad()
+    tokens = 0
+    for s in rollout_samples(e):
+        s.teacher = scorer.score(s.prompt, s.target, s.images).as_dict()
+        inputs, meta = collate([encoder.encode(s)], pad_id=0)
+        (loss(model, inputs, meta)[0] * meta["target_lens"][0]).backward()
+        tokens += meta["target_lens"][0]
+    assert tokens == len(sample.teacher["target_ids"])
     assert torch.allclose(at_once, model.out.weight.grad / tokens, atol=1e-6)
 
 

@@ -19,7 +19,7 @@ small enough to run on a MacBook Air, working from camera pictures.
 3. Test the 27B and the fine-tuned 2B on the same 100 stored starts, plus 20 with a green bowl, which no
    training run has, and the untrained 2B on 30. Count how many of each model's scripts run without errors.
 4. Decide. Within 5 points of the teacher: done. Too close to call: play another 100 each. Clearly behind but solving some: one Semi-OPD round
-   (500 practice runs by the 2B, scored by the teacher, trained on). Near zero: look for a bug in the
+   (99 practice runs by the 2B, scored by the teacher, trained on). Near zero: look for a bug in the
    data, or try a 4B. `rua report` prints the tables and which of these applies.
 
 Two rules keep the test honest. LIBERO's stored starts are only ever used for testing: training layouts
@@ -39,7 +39,7 @@ Every step is one script in `infra/steps/`, and running it again carries on from
 | `sft` | builds the samples, trains | A100 80GB |
 | `eval` | tests the 2B models, prints the report | 24 GB |
 | `student` | `sft` and `eval` in one go, once the teacher has played | A100 80GB |
-| `practice`, `score_and_distill`, `eval` | the Semi-OPD round, if needed | 24 GB, A100 80GB, 24 GB |
+| `semi_opd` | one Semi-OPD round and its tests (`practice`, `score_and_distill`, `eval`) | A100 80GB |
 
 Two ways to run them, both with a hard limit on time:
 

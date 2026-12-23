@@ -72,16 +72,16 @@ class SFTConfig:
 class DistillConfig:
     """Semi-OPD, only if SFT falls short: practice runs -> cached teacher top-k -> training on them."""
 
-    per_task: int = 50  # practice runs per task
+    per_task: int = 11  # practice runs per task, on the tasks the teacher can solve
     recoloured: float = 0.4
     top_k: int = 32
     loss: str = "forward_kl_topk"  # or "reverse_kl_sampled"
     clip: float = 10.0  # per-token loss clip, as in 2612.03077
     renormalize_teacher: bool = True
-    epochs: float = 2.0
-    lr: float = 1e-6
+    epochs: float = 3.0
+    lr: float = 5e-6
     batch_size: int = 2
-    grad_accum: int = 8
+    grad_accum: int = 1
     max_seq_len: int = 32768
     max_skipped_fraction: float = 0.02
     scoring_concurrency: int = 6  # episodes in flight; more evict each other from the prefix cache

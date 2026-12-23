@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..data.samples import Sample, rollout_samples, write_samples
+from ..data.samples import Sample, join_turns, rollout_samples, write_samples
 from ..episodes import Episode, read_episodes
 from ..render import PromptRenderer, image_data_uri
 
@@ -183,11 +183,11 @@ def score_rollouts(episodes_dir: str, output: str, *, scorer, concurrency: int =
             out.append(replace(sample, teacher=s.as_dict()))
         with lock:
             stats["dropped"].update(dropped)
-        return out
+        return list(join_turns(out))
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        write_samples((s for scored in pool.map(score_episode, episodes) for s in scored), output, seed=seed,
-                      prefix="scored")
+        stats["samples"] = write_samples((s for scored in pool.map(score_episode, episodes) for s in scored), output, seed=seed,
+                                         prefix="scored")
     stats["wall_s"] = time.perf_counter() - start
     if stats["prompt_tokens"]:
         stats["cache_hit_rate"] = stats["cached_tokens"] / stats["prompt_tokens"]
