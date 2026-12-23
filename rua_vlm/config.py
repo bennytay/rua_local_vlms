@@ -45,6 +45,7 @@ class CollectConfig:
 
     per_task: int = 55  # x 10 tasks, for ~500 successes
     recoloured: float = 0.4  # share of runs with a red, blue or yellow bowl (green is held out)
+    leave_out: tuple[int, ...] = (4,)  # tasks the teacher can't do: it solved 0 of 10 drawer runs, 90 of 90 others
     output: str = "data/teacher_runs"
 
 
@@ -52,12 +53,12 @@ class CollectConfig:
 class SFTConfig:
     samples: str = "data/sft_samples"
     output: str = "checkpoints/sft"
-    epochs: float = 3.0
+    epochs: float = 4.0
     lr: float = 1e-5
     warmup_ratio: float = 0.03
     weight_decay: float = 0.0
-    batch_size: int = 2
-    grad_accum: int = 8
+    batch_size: int = 2  # whole runs, of about 6 replies each
+    grad_accum: int = 2
     max_seq_len: int = 32768  # prompt + reply tokens; longer samples are dropped
     max_skipped_fraction: float = 0.02  # stop training if more than this share of samples is dropped
     freeze_vision: bool = True

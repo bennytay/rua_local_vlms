@@ -50,6 +50,7 @@ def cmd_collect(args, cfg: StudyConfig) -> None:
 
     specs = training_specs(cfg.collect.per_task, recoloured=cfg.collect.recoloured, offset=COLLECT_OFFSET,
                            tasks=args.tasks, seed=cfg.seed)
+    specs = [s for s in specs if s.task not in cfg.collect.leave_out]
     _play(args, cfg, specs, cfg.collect.output, "teacher")
 
 

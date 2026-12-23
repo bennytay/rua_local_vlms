@@ -8,10 +8,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from rua_vlm.data.samples import read_samples, rollout_samples, sft_samples, write_samples  # noqa: E402
+from rua_vlm.data.samples import Sample, read_samples, rollout_samples, sft_samples, write_samples  # noqa: E402
 from rua_vlm.episodes import EpisodeWriter  # noqa: E402
 from rua_vlm.render import PromptRenderer  # noqa: E402
-from rua_vlm.train.collate import IGNORE, SampleEncoder, collate, target_ids, target_positions  # noqa: E402
+from rua_vlm.train.collate import IGNORE, SampleEncoder, collate, predict_targets  # noqa: E402
 from rua_vlm.train.losses import forward_kl_topk, reverse_kl_sampled, topk_overlap  # noqa: E402
 from rua_vlm.train.teacher import (  # noqa: E402
     HFScorer,
@@ -37,7 +37,9 @@ class ToyLM(torch.nn.Module):
     def forward(self, input_ids, attention_mask=None, logits_to_keep=0, **vision):
         h, _ = self.rnn(self.emb(input_ids))
         logits = self.out(h)
-        if logits_to_keep:
+        if isinstance(logits_to_keep, torch.Tensor):
+            logits = logits[:, logits_to_keep]
+        elif logits_to_keep:
             logits = logits[:, -logits_to_keep:]
         return SimpleNamespace(logits=logits)
 
@@ -74,11 +76,44 @@ def test_losses():
 
 def test_encoder_masks_only_target(encoder):
     enc = encoder.encode(_samples()[-1])
-    n_target = len(enc.input_ids) - enc.target_start
-    assert enc.labels[: enc.target_start] == [IGNORE] * enc.target_start
-    assert n_target > 3 and "pixel_values" in enc.vision
-    tok = encoder.processor.tokenizer
-    assert tok.decode(enc.input_ids[enc.target_start:]).endswith("<|im_end|>")
+    learned = [t for t in enc.labels if t != IGNORE]
+    assert len(learned) > 3 and enc.input_ids[-len(learned):] == learned == enc.labels[-len(learned):]
+    assert encoder.processor.tokenizer.decode(learned) == _samples()[-1].target and "pixel_values" in enc.vision
+
+
+def _run():
+    """A run whose prompts hold everything before them, as the player's do. Its second script failed."""
+    turns, prompt = [], "<|im_start|>user\npick up the bowl"
+    for i, code in enumerate(("print(1)", "oops", "look()", "done()")):
+        prompt += "<|vision_start|><|image_pad|><|vision_end|>ok<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        turns.append(turn(code, tuple(j % 2 for j in range(i + 1)), prompt=prompt, error="NameError" if code == "oops" else None))
+        prompt += turns[-1].reply + "<|im_end|>\n<|im_start|>user\n"
+    return episode(turns=turns)
+
+
+def test_a_run_is_one_sample_that_learns_every_clean_reply(encoder, tmp_path):
+    e = _run()
+    write_samples(sft_samples(e), str(tmp_path))
+    (sample,) = read_samples(str(tmp_path))
+    assert sample.turn == 3 and len(sample.images) == 4
+    enc = encoder.encode(sample)
+    learned = encoder.processor.tokenizer.decode([t for t in enc.labels if t != IGNORE])
+    assert learned == "".join(e.turns[i].reply + "<|im_end|>" for i in (0, 2, 3))
+    assert all(label in (IGNORE, token) for label, token in zip(enc.labels, enc.input_ids))
+
+
+def test_learning_a_run_at_once_equals_learning_its_turns(encoder):
+    e, model = _run(), ToyLM()
+    sft_loss(model, *collate([encoder.encode(s) for s in sft_samples(e)], pad_id=0))[0].backward()
+    at_once = model.out.weight.grad.clone()
+    model.zero_grad()
+    tokens = 0
+    for i in (0, 2, 3):
+        t = e.turns[i]
+        inputs, meta = collate([encoder.encode(Sample(e.id, i, t.prompt, e.turn_images(t), t.reply + "<|im_end|>"))], pad_id=0)
+        (sft_loss(model, inputs, meta)[0] * meta["target_lens"][0]).backward()
+        tokens += meta["target_lens"][0]
+    assert torch.allclose(at_once, model.out.weight.grad / tokens, atol=1e-6)
 
 
 def test_left_padding_and_target_rows(encoder):
@@ -87,12 +122,9 @@ def test_left_padding_and_target_rows(encoder):
     width = inputs["input_ids"].shape[1]
     for i, e in enumerate(encs):
         assert inputs["input_ids"][i, width - len(e.input_ids):].tolist() == e.input_ids
-    k = max(meta["target_lens"]) + 1
-    fake_logits = torch.zeros(len(encs), k, 5)
-    rows = target_positions(fake_logits, meta["target_lens"])
-    ids = target_ids(meta["labels"], meta["target_lens"])
+    rows, ids = predict_targets(ToyLM(), inputs, meta["labels"])
     assert rows.shape[0] == ids.shape[0] == sum(meta["target_lens"])
-    assert (ids != IGNORE).all()
+    assert ids.tolist() == [t for e in encs for t in e.labels if t != IGNORE]
 
 
 def test_trainer_reduces_sft_loss(encoder, tmp_path):
@@ -149,7 +181,7 @@ def test_hf_scorer_aligns_with_student_targets(fake_processor, encoder):
     sample.teacher = scored.as_dict()
     enc = encoder.encode(sample)
     assert enc is not None and enc.teacher is not None
-    assert scored.topk_ids.shape == (len(enc.input_ids) - enc.target_start, 4)
+    assert scored.topk_ids.shape == (sum(t != IGNORE for t in enc.labels), 4)
     sample.teacher["target_ids"] = sample.teacher["target_ids"][1:]
     assert encoder.encode(sample) is None and encoder.misaligned == 1
 
@@ -283,3 +315,35 @@ def test_the_training_check_runs_one_sample(fake_processor, monkeypatch):
     monkeypatch.setattr(modeling, "load_student", lambda *a, **k: (ToyLM(), fake_processor))
     _, detail = checks.check_training(StudyConfig())
     assert detail.startswith("loss ")
+
+
+def test_the_real_architecture_reads_a_run_left_to_right():
+    """Learning a run at once is only right if later text and pictures can't change earlier predictions."""
+    from transformers import Qwen3_5Config, Qwen3_5ForConditionalGeneration
+
+    torch.manual_seed(0)
+    image, start, end = 90, 91, 92
+    cfg = Qwen3_5Config(
+        text_config=dict(vocab_size=100, hidden_size=32, intermediate_size=64, num_hidden_layers=4, num_attention_heads=2,
+                         num_key_value_heads=2, head_dim=16, linear_num_key_heads=2, linear_num_value_heads=2,
+                         linear_key_head_dim=16, linear_value_head_dim=16),
+        vision_config=dict(depth=1, hidden_size=32, intermediate_size=64, num_heads=2, out_hidden_size=32, patch_size=4,
+                           num_position_embeddings=16),
+        image_token_id=image, vision_start_token_id=start, vision_end_token_id=end)
+    model = Qwen3_5ForConditionalGeneration(cfg).eval()
+    assert {"linear_attention", "full_attention"} <= set(cfg.text_config.layer_types)
+    picture = [start, *[image] * 4, end]  # 4 x 4 patches, merged 2 x 2
+    ids = [1, 2, 3, *picture, 4, 5, 6, 7, *picture, 8, 9, 10]
+    patches = torch.randn(32, 3 * cfg.vision_config.temporal_patch_size * 16)
+
+    def logits(n, pictures, **kwargs):
+        x = torch.tensor([ids[:n]])
+        with torch.no_grad():
+            return model(input_ids=x, attention_mask=torch.ones_like(x), mm_token_type_ids=(x == image).long(),
+                         pixel_values=patches[: 16 * pictures], image_grid_thw=torch.tensor([[1, 4, 4]] * pictures),
+                         **kwargs).logits[0]
+
+    whole, first = logits(len(ids), 2), logits(13, 1)
+    assert torch.allclose(whole[:13], first, atol=1e-5)
+    some = torch.tensor([10, 12, 20])
+    assert torch.allclose(logits(len(ids), 2, logits_to_keep=some), whole[some], atol=1e-6)

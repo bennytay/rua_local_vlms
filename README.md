@@ -14,8 +14,8 @@ small enough to run on a MacBook Air, working from camera pictures.
 
 ## The plan
 
-1. The teacher plays 550 fresh layouts, 40% of them with a red, blue or yellow bowl.
-2. Fine-tune the 2B on the clean turns of its successful runs.
+1. The teacher plays 495 fresh layouts (all tasks but the drawer one, which it can't do), 40% of them with a red, blue or yellow bowl.
+2. Fine-tune the 2B on the clean turns of its successful runs, one whole run at a time.
 3. Test the 27B and the fine-tuned 2B on the same 100 stored starts, plus 20 with a green bowl, which no
    training run has, and the untrained 2B on 30. Count how many of each model's scripts run without errors.
 4. Decide. Within 5 points of the teacher: done. Too close to call: play another 100 each. Clearly behind but solving some: one Semi-OPD round

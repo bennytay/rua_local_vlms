@@ -1,4 +1,4 @@
-"""Training samples: one reply with the prompt it answered.
+"""Training samples: a reply with the prompt it answered.
 
 | builder          | which turns                                         | used by  |
 |------------------|-----------------------------------------------------|----------|
@@ -7,6 +7,11 @@
 
 Both take the prompt and the reply verbatim from the episode, so training sees exactly the text and
 images that were played. A sample carries only the images of its own prompt.
+
+A prompt holds the whole run so far, so the prompts of one run repeat each other. SFT therefore keeps one
+sample per run: the last clean turn, plus where in its prompt the earlier clean replies are. The model
+reads left to right, so learning them all in one pass is the same as learning each from its own prompt,
+for about a sixth of the computing.
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ class Sample:
     images: list[bytes]
     target: str  # the reply, with its end-of-turn token
     meta: dict = field(default_factory=dict)
+    earlier: list[tuple[int, int]] = field(default_factory=list)  # [start, end) in `prompt` of replies to learn too
     # Teacher scores for the target tokens (Semi-OPD), from rua_vlm.train.teacher:
     # target_ids [T], topk_ids [T, k], topk_logps [T, k], token_logps [T]
     teacher: dict | None = None
@@ -65,12 +71,24 @@ def sft_samples(episode: Episode, dropped: Counter | None = None) -> Iterator[Sa
     if not episode.success:
         dropped["episode failed"] += len(episode.turns)
         return
+    run = None
     for i, turn in enumerate(episode.turns):
         reason = why_not_clean(turn)
         if reason:
             dropped[reason] += 1
-        else:
-            yield _sample(episode, i)
+            continue
+        sample = _sample(episode, i)
+        if run and _continues(run, sample):
+            sample.earlier = [*run.earlier, (len(run.prompt), len(run.prompt) + len(run.target))]
+        elif run:
+            yield run
+        run = sample
+    if run:
+        yield run
+
+
+def _continues(before: Sample, after: Sample) -> bool:
+    return after.prompt.startswith(before.prompt + before.target) and after.images[:len(before.images)] == before.images
 
 
 def rollout_samples(episode: Episode, *, max_tokens: int | None = None,
@@ -131,6 +149,7 @@ def _schema():
     return pa.schema([("key", pa.string()), ("episode_id", pa.string()), ("turn", pa.int32()),
                       ("prompt", pa.string()), ("target", pa.string()),
                       ("images", pa.list_(pa.binary())), ("meta", pa.string()),
+                      ("earlier", pa.list_(pa.list_(pa.int32()))),
                       ("teacher_k", pa.int32()), ("target_ids", pa.list_(pa.int32())),
                       ("topk_ids", pa.list_(pa.int32())), ("topk_logps", pa.list_(pa.float32())),
                       ("token_logps", pa.list_(pa.float32()))])
@@ -144,6 +163,7 @@ def _row(s: Sample) -> dict:
     return {
         "key": s.key, "episode_id": s.episode_id, "turn": s.turn,
         "prompt": s.prompt, "target": s.target, "images": s.images, "meta": json.dumps(s.meta),
+        "earlier": [list(span) for span in s.earlier],
         "teacher_k": int(np.shape(t["topk_ids"])[1]) if t else None,
         **{k: (np.asarray(t[k]).reshape(-1).tolist() if t else None)
            for k in ("target_ids", "topk_ids", "topk_logps", "token_logps")},
@@ -171,7 +191,7 @@ def read_samples(path: str, *, shuffle_buffer: int = 0, seed: int = 0, shards: l
         for batch in pq.ParquetFile(file).iter_batches(batch_size=64):
             for row in batch.to_pylist():
                 s = Sample(row["episode_id"], row["turn"], row["prompt"], row["images"] or [], row["target"],
-                           json.loads(row["meta"]), _teacher(row))
+                           json.loads(row["meta"]), [tuple(span) for span in row["earlier"]], _teacher(row))
                 if not shuffle_buffer:
                     yield s
                     continue

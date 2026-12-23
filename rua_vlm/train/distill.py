@@ -14,7 +14,7 @@ import torch
 
 from ..config import StudyConfig, to_dict
 from ..data.samples import count_samples
-from .collate import SampleEncoder, target_ids, target_positions
+from .collate import SampleEncoder, predict_targets
 from .data import make_loader, steps_for
 from .losses import forward_kl_topk, reverse_kl_sampled, topk_overlap
 from .modeling import freeze_vision, load_student
@@ -25,16 +25,13 @@ log = logging.getLogger(__name__)
 
 def make_distill_loss(kind: str, *, clip: float, renormalize: bool):
     def loss_fn(model, inputs: dict, meta: dict):
-        keep = max(meta["target_lens"]) + 1
-        logits = model(**inputs, logits_to_keep=keep).logits
-        rows = target_positions(logits, meta["target_lens"])
+        rows, sampled = predict_targets(model, inputs, meta["labels"])
         device = rows.device
         mask = torch.ones(rows.shape[0], device=device)
         if kind == "forward_kl_topk":
             loss, stats = forward_kl_topk(rows, meta["topk_ids"].to(device), meta["topk_logps"].to(device), mask,
                                           clip=clip, renormalize=renormalize)
         elif kind == "reverse_kl_sampled":
-            sampled = target_ids(meta["labels"], meta["target_lens"]).to(device)
             loss, stats = reverse_kl_sampled(rows, sampled, meta["token_logps"].to(device), mask, clip=clip)
         else:
             raise ValueError(f"Unknown distillation loss {kind!r}")
