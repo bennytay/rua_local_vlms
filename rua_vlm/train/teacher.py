@@ -79,9 +79,12 @@ class SGLangScorer:
         with self._tok_lock:
             head = tok(prompt, add_special_tokens=False)["input_ids"]
             full = tok(prompt + target, add_special_tokens=False)["input_ids"]
+            alone = tok(target, add_special_tokens=False)["input_ids"]
         if full[: len(head)] != head:
             raise ValueError("teacher tokenization of prompt is not a prefix of prompt+target")
-        return full[len(head):], len(full)
+        if full[len(head):] != alone:  # training could not line the scores up, and would lose the whole run
+            raise ValueError("the reply has other tokens after the prompt than on its own")
+        return alone, len(full)
 
     def score(self, prompt: str, target: str, images: list[bytes]) -> Scored:
         from PIL import Image
