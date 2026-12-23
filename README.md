@@ -16,9 +16,9 @@ small enough to run on a MacBook Air, working from camera pictures.
 
 1. The teacher plays 550 fresh layouts, 40% of them with a red, blue or yellow bowl.
 2. Fine-tune the 2B on the clean turns of its successful runs.
-3. Test the 27B, the untrained 2B and the fine-tuned 2B on the same 200 stored starts, plus 50 with a
-   green bowl, which no training run has. Count how many of each model's scripts run without errors.
-4. Decide. Within 5 points of the teacher: done. Clearly behind but solving some: one Semi-OPD round
+3. Test the 27B and the fine-tuned 2B on the same 100 stored starts, plus 20 with a green bowl, which no
+   training run has, and the untrained 2B on 30. Count how many of each model's scripts run without errors.
+4. Decide. Within 5 points of the teacher: done. Too close to call: play another 100 each. Clearly behind but solving some: one Semi-OPD round
    (500 practice runs by the 2B, scored by the teacher, trained on). Near zero: look for a bug in the
    data, or try a 4B. `rua report` prints the tables and which of these applies.
 
@@ -34,7 +34,7 @@ Every step is one script in `infra/steps/`, and running it again carries on from
 | `preflight` | installs, a scripted LIBERO episode, all downloads | none |
 | `run_through` | every step below on one task with tiny counts, then a cost estimate from measured speeds | A100 80GB |
 | `study` | everything up to the SFT result, in one go: `pilot`, `teacher`, `sft`, `eval` | A100 80GB |
-| `pilot` | trains the 2B on the first 100 teacher runs and tests it 50 times; stops the study if it solves 5% or less | A100 80GB |
+| `pilot` | trains the 2B on the first 100 teacher runs and tests it 30 times; stops the study if it solves 5% or less | A100 80GB |
 | `teacher` | the 27B's training runs and its test | A100 80GB |
 | `sft` | builds the samples, trains | A100 80GB |
 | `eval` | tests the 2B models, prints the report | 24 GB |

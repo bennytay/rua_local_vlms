@@ -91,8 +91,9 @@ class DistillConfig:
 
 @dataclass
 class EvalConfig:
-    per_task: int = 20  # LIBERO's stored starts 0..19 of each task: 200 attempts per model
-    held_out_colour_per_task: int = 5  # extra attempts with the bowl colour never trained on
+    per_task: int = 10  # LIBERO's stored starts 0..9 of each task: 100 attempts per model. Raising it adds attempts
+    held_out_colour_per_task: int = 2  # extra attempts with the bowl colour never trained on
+    untrained_per_task: int = 3  # the untrained 2B solves next to nothing, slowly: a few attempts show it
     output: str = "runs/eval"
 
 

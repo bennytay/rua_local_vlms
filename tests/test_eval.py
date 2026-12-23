@@ -37,7 +37,7 @@ def _write(root, label, wins, split="black", n=200):
             w.write(episode(f"t{i % 10}/s{i // 10}/black", success=i < wins, task=i % 10))
 
 
-@pytest.mark.parametrize("wins, advice", [(176, "stop here"), (100, "Semi-OPD"), (4, "check the data")])
+@pytest.mark.parametrize("wins, advice", [(176, "stop here"), (170, "too close"), (100, "Semi-OPD"), (4, "check the data")])
 def test_the_report_gives_the_plans_decision(tmp_path, wins, advice):
     _write(tmp_path, "teacher", 184)
     _write(tmp_path, "sft", wins)
@@ -46,11 +46,11 @@ def test_the_report_gives_the_plans_decision(tmp_path, wins, advice):
     assert advice in text and f"({wins}/200)" in text and "(30/50)" in text
 
 
-@pytest.mark.parametrize("wins, code", [(0, 3), (2, 3), (3, 0)])
+@pytest.mark.parametrize("wins, code", [(0, 3), (1, 3), (2, 0)])
 def test_gate_stops_a_student_that_learned_nothing(tmp_path, wins, code):
     from rua_vlm.cli import main
 
-    _write(tmp_path, "sft", wins, n=50)
+    _write(tmp_path, "sft", wins, n=30)
     with pytest.raises(SystemExit) as stop:
         main(["--config", "configs/pilot.yaml", "-o", f"eval.output={tmp_path}", "gate"])
     assert stop.value.code == code

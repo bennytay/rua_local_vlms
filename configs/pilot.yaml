@@ -1,5 +1,5 @@
-# The study's early check (infra/steps/pilot.sh): 100 of the teacher runs, a short SFT, 50 tests.
+# The study's early check (infra/steps/pilot.sh): 100 of the teacher runs, a short SFT, 30 tests.
 inherit: study.yaml
 collect: {per_task: 10}     # into the study's own folder: the full run plays only the other 450
 sft: {epochs: 6, output: checkpoints/pilot_sft, samples: data/pilot_sft_samples}   # ~240 steps on little data
-eval: {per_task: 5, held_out_colour_per_task: 0, output: runs/pilot_eval}
+eval: {per_task: 3, held_out_colour_per_task: 0, output: runs/pilot_eval}
