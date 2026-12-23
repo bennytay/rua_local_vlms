@@ -39,14 +39,20 @@ class StudySim(sim.LiberoSim):
         The parent always loads a stored start (seed % 50), and those are the evaluation episodes. LIBERO
         also samples layouts in which objects overlap; the simulator then throws them apart, and the bowl
         may no longer be where the instruction says. Those are drawn again.
+
+        LIBERO places a bowl on the stove or cabinet by adding the fixture's new position to its current
+        one, so it needs a model whose fixtures are still at the origin: `hard_reset` rebuilds it. The
+        harness turns that off, which is harmless for stored starts, as they overwrite every position.
         """
         self.env.set_init_state = self._keep_sampled_layout
+        self.rs.hard_reset = True
         try:
             for attempt in range(LAYOUT_TRIES):
                 facts = super().reset(seed + attempt * REDRAW_STEP)
                 if self._moved_m() < MAX_SETTLING_M:
                     return {**facts, "seed": seed, "init_state": None}
         finally:
+            self.rs.hard_reset = False
             del self.env.set_init_state
         raise RuntimeError(f"no layout without overlapping objects in {LAYOUT_TRIES} tries (seed {seed})")
 
