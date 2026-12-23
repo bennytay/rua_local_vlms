@@ -32,6 +32,9 @@ import pyarrow.parquet as pq
 from ..episodes import Episode, Turn, shard_paths
 from ..render import EOS
 
+# Every learned token costs a row of 248K logits, held several times over by the loss.
+MAX_SCORED_TOKENS = 2048
+
 
 @dataclass
 class Sample:
@@ -82,13 +85,14 @@ def sft_samples(episode: Episode, dropped: Counter | None = None) -> Iterator[Sa
 
 
 def join_turns(turns: Iterable[Sample]) -> Iterator[Sample]:
-    """One run's turns, in order, as few samples as possible: one, unless old images left the prompt."""
+    """One run's turns, in order, as few samples as possible: one, unless old images left the prompt or the
+    scored replies pass MAX_SCORED_TOKENS (a stuck student goes on for 60 turns)."""
     run = None
     for turn in turns:
-        if run and _continues(run, turn):
-            both = None
-            if run.teacher and turn.teacher:
-                both = {k: np.concatenate([run.teacher[k], turn.teacher[k]]) for k in turn.teacher}
+        both = None
+        if run and run.teacher and turn.teacher:
+            both = {k: np.concatenate([run.teacher[k], turn.teacher[k]]) for k in turn.teacher}
+        if run and _continues(run, turn) and (both is None or len(both["target_ids"]) <= MAX_SCORED_TOKENS):
             turn = replace(turn, teacher=both,
                            earlier=[*run.earlier, (len(run.prompt), len(run.prompt) + len(run.target))])
         elif run:

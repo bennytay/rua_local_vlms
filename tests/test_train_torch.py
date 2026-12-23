@@ -8,7 +8,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from rua_vlm.data.samples import Sample, read_samples, rollout_samples, sft_samples, write_samples  # noqa: E402
+from rua_vlm.data.samples import Sample, join_turns, read_samples, rollout_samples, sft_samples, write_samples  # noqa: E402
 from rua_vlm.episodes import EpisodeWriter  # noqa: E402
 from rua_vlm.render import PromptRenderer  # noqa: E402
 from rua_vlm.train.collate import IGNORE, SampleEncoder, collate, predict_targets  # noqa: E402
@@ -138,6 +138,15 @@ def test_distilling_a_run_at_once_equals_distilling_its_turns(encoder, fake_proc
         tokens += meta["target_lens"][0]
     assert tokens == len(sample.teacher["target_ids"])
     assert torch.allclose(at_once, model.out.weight.grad / tokens, atol=1e-6)
+
+
+def test_a_very_long_scored_run_is_split(monkeypatch):
+    monkeypatch.setattr("rua_vlm.data.samples.MAX_SCORED_TOKENS", 5)
+    turns = list(rollout_samples(_run()))
+    for s in turns:
+        s.teacher = {"target_ids": np.arange(2)}
+    joined = list(join_turns(turns))
+    assert [len(s.teacher["target_ids"]) for s in joined] == [4, 4] and [s.turn for s in joined] == [1, 3]
 
 
 def test_left_padding_and_target_rows(encoder):
