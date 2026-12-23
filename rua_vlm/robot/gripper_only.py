@@ -29,11 +29,11 @@ from . import harness  # noqa: F401  (puts rua_harness on the path)
 from rua_harness.benches.libero.host import LiberoHost  # isort: skip
 from rua_harness.benches.pose import rotation_of  # isort: skip
 from rua_harness.vision.cameras import Camera  # isort: skip
-from rua_harness.vision.rgbd import DepthView  # isort: skip
+from rua_harness.vision.rgbd import CANDIDATE_MIN_SCORE, TEXT_MIN_SCORE, DepthView  # isort: skip
 
 from .session import StudySession  # isort: skip
 
-MIN_SCORE = 0.4
+MIN_SCORE = 0.15  # low, because an outline must also have the object's size
 MIN_PIXELS = 60
 MAX_MISFIT_M = 0.007  # an outline whose edge lies farther than this from the known rim is something else
 RAY_STEP_M = 0.001
@@ -156,6 +156,33 @@ class GripperOnlyHost(LiberoHost):
         self.moved = True  # something may have moved since `kept` was taken
         self.looks = 0
         super().__init__(session, opened, **kwargs)
+        if self.scene is not None:
+            self._sam, self.scene.segment = self.scene.segment, self._segment
+
+    def _segment(self, view: DepthView, **prompt) -> list:
+        """SAM 3's outlines. From straight above it is unsure of things that it knows well from the side: a "black
+        bowl" can score too low to be shown, and a model told that there is nothing there guesses. So an outline
+        of a known object's size is shown even at a low score, next to the best such one, and where the full
+        name gives none, the plain one ("bowl") is asked for."""
+        found = self._sam(view, **prompt)
+        words = (prompt.get("text") or "").lower().split()
+        for shape in self.shapes:
+            if shape.words not in words:
+                continue
+            fits = self._known([s for s in found if s.score >= CANDIDATE_MIN_SCORE], view, shape)[0]
+            if not fits and len(words) > 1:
+                fits = self._known(self._sam(view, text=shape.words, min_score=MIN_SCORE), view, shape)[0]
+            if fits:
+                best = max(s.score for s in fits)
+                shown = [replace(s, score=max(s.score, TEXT_MIN_SCORE)) for s in fits if s.score >= best / 2]
+                return shown + [s for s in found if not any(s is f for f in fits)]
+        return found
+
+    def _known(self, found: list, view: DepthView, shape: Shape) -> tuple[list, list[Placed]]:
+        """The outlines that fit the shape's rim, and where those objects stand."""
+        fits = [(s, fit_rim(s.mask, view.camera, shape, self.table_z, view.robot)) for s in found if s.area >= MIN_PIXELS]
+        fits = [(s, fit[0]) for s, fit in fits if fit is not None and fit[1] <= MAX_MISFIT_M]
+        return [s for s, _ in fits], [placed for _, placed in fits]
 
     def _gripper(self, opening):
         out = super()._gripper(opening)
@@ -215,12 +242,8 @@ class GripperOnlyHost(LiberoHost):
             return []
         out = []
         for shape in self.shapes:
-            for found in self.scene.sam.segment(view.image, text=shape.words, min_score=MIN_SCORE):
-                if found.area < MIN_PIXELS:
-                    continue
-                fit = fit_rim(found.mask, view.camera, shape, self.table_z, view.robot)
-                if fit is not None and fit[1] <= MAX_MISFIT_M:
-                    out.append(fit[0])
+            found = self._segment(view, text=shape.words, min_score=MIN_SCORE)
+            out += self._known([s for s in found if s.score >= TEXT_MIN_SCORE], view, shape)[1]
         return out
 
 
