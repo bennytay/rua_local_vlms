@@ -37,6 +37,7 @@ class PlayConfig:
     top_p: float = 0.95
     sam3_url: str = "http://127.0.0.1:18300"
     workers: int = 6  # episodes at once
+    gripper_only: bool = False  # one camera on the gripper and no depth (robot/gripper_only.py), as on the SO-101
 
 
 @dataclass

@@ -18,6 +18,7 @@ from ..config import PlayConfig
 from ..episodes import Episode, Turn
 from ..tasks import EpisodeSpec
 from .gateway import RecordingGateway
+from .gripper_only import GripperOnlySession
 from .harness import SimInstall
 from .session import StudySession
 
@@ -44,7 +45,7 @@ def play(spec: EpisodeSpec, gateway: RecordingGateway, cfg: PlayConfig, *, keep_
     check_sam3(cfg.sam3_url)
     root = Path(tempfile.mkdtemp(prefix="rua-episode-"))
     try:
-        session = StudySession(spec, SimInstall.find())
+        session = (GripperOnlySession if cfg.gripper_only else StudySession)(spec, SimInstall.find())
         run = play_session(session, gateway, cfg, root)
         episode = to_episode(spec.id, run.rec.dir, gateway)
         if not session.perception:

@@ -34,6 +34,8 @@ def by_text(rgb: np.ndarray, text: str) -> list[np.ndarray]:
     if colour:
         low, high = HUES[colour]
         pixels = (hue >= low) & (hue <= high) & (saturation > 150) & (value > 40)
+    elif text == "bowl":  # a recoloured one: the black one is as dark as the robot
+        pixels = (saturation > 150) & (value > 40) & np.any([(hue >= a) & (hue <= b) for a, b in HUES.values()], axis=0)
     elif "black" in text or "bowl" in text:
         pixels = value < 75
     elif "plate" in text:
