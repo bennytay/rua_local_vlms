@@ -43,18 +43,19 @@ Every step is one script in `infra/steps/`, and running it again carries on from
 
 Two ways to run them, both with a hard limit on time:
 
-* **RunPod** (cheaper): create the pod in `infra/runpod/pod.json`, adding a `stopAt` time. It checks the
-  Hugging Face token, installs, runs `study`, saves results to a private dataset on that account as it
-  goes, and stops itself. `infra/runpod/run.sh` explains the settings and the limits on spending.
+* **RunPod** (cheaper): create the pod in `infra/runpod/pod.json`, adding a `stopAt` time. It asks for a
+  secure-cloud machine ($2.19 an hour): community ones ($1.39) couldn't start their GPU on three hosts. It
+  checks the Hugging Face token, installs, runs `study`, saves results to a private dataset on that account as
+  it goes, and stops itself. `infra/runpod/run.sh` explains the settings and the limits on spending.
 * **Modal**: `modal run infra/modal_app.py::run_through` prints the machine, price and cap, and starts
   nothing without `--confirm`.
 
 SAM 3's weights are gated: ask for access at
 [huggingface.co/facebook/sam3](https://huggingface.co/facebook/sam3) and set `HF_TOKEN`.
 
-`rua cost project` prints the estimate. At the speeds of the one-task trial (2026-12-22): about $27 to the
-SFT result on Modal, or $18 (12.5 hours) for `study` on one community A100 on RunPod, installs and pilot
-included. If the pilot fails, that stops at about $4. Semi-OPD: very roughly $45 more, or $25 on RunPod.
+`rua cost project` prints the estimate. At the speeds measured in the full run (2026-12-23), on RunPod: about
+$10 (4.5 hours) to the SFT result, plus about $2 for the pilot's own training and test. One Semi-OPD round:
+about $4 more, of which the training speed is still a guess. On Modal: about $13 and $3.
 
 ## The code
 
@@ -101,7 +102,6 @@ ruff check .
 `python -m rua_vlm.robot.fake_sam3` stands in for SAM 3 by segmenting colours, which is enough for
 `rua collect --model script:tests/scripts/red_bowl_next_to_ramekin.py`-style dry runs, never for results.
 
-## Not yet run on a GPU
+## Not yet finished on a GPU
 
-The run-through is the first time these meet real models: SGLang's teacher scores, memory with the 27B and
-SAM 3 on one A100, the 2B's training batch size, and whether both models share a vocabulary (`rua check`).
+Semi-OPD's training. Everything before it has run on real models: the 27B's runs, SFT and the tests.

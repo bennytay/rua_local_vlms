@@ -3,7 +3,7 @@
 # only program and never restarts it, so the pod stops when this ends, however it ends. By hand, on any
 # pod with this repo under /workspace (then stop the pod yourself):
 #
-#   STEP=study MAX_HOURS=14.5 bash infra/runpod/run.sh
+#   STEP=study MAX_HOURS=7 bash infra/runpod/run.sh
 #
 # STEP is a script in infra/steps/. `study` is everything up to the SFT result. Other variables (EVALS,
 # INIT, CONFIG, TASKS) pass straight through to it.
