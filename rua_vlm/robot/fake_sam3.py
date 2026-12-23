@@ -10,18 +10,11 @@ play a scripted pick-and-place in LIBERO; never use it for results.
 from __future__ import annotations
 
 import argparse
-import base64
-import io
-import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
 import numpy as np
-from PIL import Image
 
-from . import harness  # noqa: F401  (puts rua_harness on the path)
-
-from rua_harness.vision.sam3_client import image_id  # isort: skip
+from .sam3_http import Server
 
 MIN_AREA = 150
 HUES = {"red": (0, 10), "yellow": (22, 34), "green": (45, 80), "blue": (105, 130)}  # OpenCV hue, 0-179
@@ -53,54 +46,25 @@ def by_point(rgb: np.ndarray, x: float, y: float) -> list[np.ndarray]:
     return [mask[1:-1, 1:-1] > 0]
 
 
-def mask_json(mask: np.ndarray, score: float) -> dict:
-    ys, xs = np.nonzero(mask)
-    buf = io.BytesIO()
-    Image.fromarray(mask).save(buf, format="PNG")
-    return {"score": score, "box": [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())],
-            "area": int(mask.sum()), "png_b64": base64.b64encode(buf.getvalue()).decode()}
+class Engine:
+    def encode(self, rgb: np.ndarray) -> np.ndarray:
+        return rgb
+
+    def by_text(self, rgb: np.ndarray, text: str, *_limits) -> list[tuple[np.ndarray, float]]:
+        return _scored(by_text(rgb, text))
+
+    def by_prompt(self, rgb: np.ndarray, points, labels, box, _multimask) -> list[tuple[np.ndarray, float]]:
+        x, y = points[0] if points else ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        return _scored(by_point(rgb, x, y))
 
 
-class Handler(BaseHTTPRequestHandler):
-    images: dict[str, np.ndarray] = {}
-
-    def do_GET(self) -> None:  # noqa: N802
-        self._send(200, {"ok": True, "fake": True})
-
-    def do_POST(self) -> None:  # noqa: N802
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path == "/image":
-            rgb = np.frombuffer(base64.b64decode(body["rgb_b64"]), np.uint8).reshape(*body["shape"], 3)
-            self.images[image_id(rgb)] = rgb
-            return self._send(200, {"image_id": image_id(rgb)})
-        rgb = self.images.get(body["image_id"])
-        if rgb is None:
-            return self._send(404, {"error": "unknown image"})
-        if "text" in body:
-            masks = by_text(rgb, body["text"])
-        elif "points" in body:
-            masks = by_point(rgb, *body["points"][0])
-        else:
-            x0, y0, x1, y1 = body["box"]
-            masks = by_point(rgb, (x0 + x1) / 2, (y0 + y1) / 2)
-        found = [mask_json(m, round(0.95 - 0.05 * i, 2)) for i, m in enumerate(masks[:body.get("max_masks", 8)])]
-        return self._send(200, {"masks": found})
-
-    def _send(self, status: int, data: dict) -> None:
-        payload = json.dumps(data).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, *_args) -> None:
-        pass
+def _scored(masks: list[np.ndarray]) -> list[tuple[np.ndarray, float]]:
+    return [(m, round(0.95 - 0.05 * i, 2)) for i, m in enumerate(masks)]
 
 
-def make_server(port: int = 0) -> ThreadingHTTPServer:
+def make_server(port: int = 0) -> Server:
     """Listens on `port`, or on a free one (`server_address[1]`)."""
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return Server(Engine, port)
 
 
 if __name__ == "__main__":

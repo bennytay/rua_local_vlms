@@ -82,10 +82,12 @@ alias arm='rua --config configs/so101.yaml so101'
 5. **Check:** `arm check --square-mm 33`. The arm moves: it looks at the table, then points at three corners
    of the sheet. Go on when it is within 5 mm.
 6. **Play:** take the sheet away, measure your bowl and plate into `configs/so101.yaml`, put them 17 to 31 cm from
-   the arm's base with nothing under the folded arm, start SAM 3 (`play.sam3_url`), and
+   the arm's base with nothing under the folded arm. SAM 3 runs in a second terminal, then the model plays:
 
    ```
-   arm play --model mlx:<folder> --task "pick up the black bowl and place it on the plate"
+   python -m rua_vlm.robot.sam3_mac     # first ask for access to huggingface.co/facebook/sam3 and `hf auth login`
+   rua mac export --model <checkpoint folder>       # once: writes runs/mac/models/4bit, 8bit and bf16
+   arm play --model mlx:runs/mac/models/4bit --task "pick up the black bowl and place it on the plate"
    ```
 
 The arm moves at up to 12 cm/s, plans around the table and itself (not around other things), stops when it is held
@@ -93,10 +95,13 @@ back, and lies down where it lay when the attempt ends. Ctrl-C stops it and hold
 your hand. A solved attempt is one where the camera, looking again after the bowl was let go, sees it on the plate.
 Pictures, scripts and results are kept in `runs/so101/`.
 
-Two gaps: the SAM 3 service in this repo needs an NVIDIA GPU, and on a Mac the harness's sandbox for the model's
-scripts lacks the Linux kernel's protection (it still blocks imports and file access in Python).
+On a 16 GB M2 Air a step of the 2B takes 4.0 s in 4-bit, 4.9 s in 8-bit and 6.6 s in bf16 beside SAM 3, which adds
+about 3 s for each new picture and 1 to 1.5 s for each thing looked for. Whether 4-bit solves as many tasks as bf16
+hasn't been tested. One gap: on a Mac the harness's sandbox for the model's scripts lacks the Linux kernel's
+protection (it still blocks imports and file access in Python).
 
-Without the arm: `bash infra/setup_so101_sim.sh`, start `python -m rua_vlm.robot.fake_sam3`, then
+Without the arm: `bash infra/setup_so101_sim.sh`, then add `--sim` to `arm play`. To try only the arm's code, start
+`python -m rua_vlm.robot.fake_sam3` in SAM 3's place and
 `arm play --sim --model script:tests/scripts/so101_red_bowl.py --task "pick up the red bowl and place it on the plate"`.
 
 ## The code
@@ -108,7 +113,7 @@ rua_vlm/
                  (-o play.gripper_only=true: one camera on the gripper, no depth, as on the SO-101)
     so101/       the real arm: servos, motion, camera calibration, and a simulated stand-in
   render.py      messages -> prompt text        parsing.py   reply -> tool calls
-  generate.py    model backends: SGLang, MLX, transformers, a fixed script
+  generate.py    model backends: SGLang, MLX (generate_mlx.py), transformers, a fixed script
   rollout.py     many episodes at once, resumable
   episodes.py    what an episode is on disk     data/        episodes -> training samples, lengths
   train/         SFT, teacher scoring, Semi-OPD, on one trainer
