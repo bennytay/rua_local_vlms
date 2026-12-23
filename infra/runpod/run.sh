@@ -8,6 +8,9 @@
 # STEP is a script in infra/steps/. `study` is everything up to the SFT result. Other variables (EVALS,
 # INIT, CONFIG, TASKS) pass straight through to it.
 #
+# TRAIN_FIRST=1 starts the step as soon as the trainer is installed, and installs the rest meanwhile: for
+# STEP=student, which waits for logs/installed before it plays. WEIGHTS limits which models are downloaded.
+#
 # HF_TOKEN needs access to facebook/sam3 and write access: results are copied to a private dataset on that
 # account (HF_REPO, default <you>/rua-local-vlms-runs) every 20 minutes and at the end. A new pod fetches
 # them first, so it carries on where the last one stopped. Everything is also on the pod's own /workspace
@@ -24,13 +27,15 @@ START=$(date +%s)
 SAVE_EVERY=${SAVE_EVERY:-1200}
 WORKSPACE=${WORKSPACE:-/workspace}
 export HF_HOME=$WORKSPACE/hf UV_CACHE_DIR=$WORKSPACE/uv-cache UV_PYTHON_INSTALL_DIR=$WORKSPACE/uv-python
+export HF_XET_CACHE=$HOME/.cache/xet
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p logs data checkpoints runs "$HF_HOME"
 
 finish() {
   local code=$?
   trap - EXIT
-  [ -z "${SAVER:-}" ] || kill "$SAVER" 2>/dev/null || true
+  kill ${SAVER:-} ${INSTALLER:-} 2>/dev/null || true
+  df -h "$WORKSPACE" >> logs/disk.log; du -sh "$WORKSPACE"/* checkpoints/* >> logs/disk.log 2>/dev/null || true
   [ "${CAN_SAVE:-0}" = 0 ] || timeout 1800 "${SYNC[@]}" up || echo "SAVING FAILED: results are only on this pod's disk" >&2
   echo "step $STEP ended with code $code after $(( ($(date +%s) - START) / 60 )) minutes"
   exit $code
@@ -39,22 +44,32 @@ trap finish EXIT
 trap 'exit 143' TERM INT
 
 command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh; }
-SYNC=(uv run -q --no-project --python 3.12 --with huggingface_hub python infra/runpod/sync.py)
+# Its own cache on the machine's disk, so that a full /workspace can't stop the results from being saved.
+SYNC=(env UV_CACHE_DIR="$HOME/.cache/uv" uv run -q --no-project --python 3.12 --with huggingface_hub python infra/runpod/sync.py)
 "${SYNC[@]}" check    # seconds; fails if the token can't read SAM 3 or write the results
 CAN_SAVE=1
 "${SYNC[@]}" down
 
 echo "=== installs"
 # All at once; the first to fail ends the pod. Their logs are saved with the results.
-[ -f logs/installed ] || {
-  bash infra/setup_gpu.sh > logs/install_gpu.log 2>&1 &
+install() {
+  for ENV in "$@"; do ONLY=$ENV bash infra/setup_gpu.sh > "logs/install_gpu$ENV.log" 2>&1 & done
   bash infra/setup_sim.sh > logs/install_sim.log 2>&1 &
-  "${SYNC[@]}" weights > logs/download.log 2>&1 &   # 57 GB
-  for _ in 1 2 3; do
-    wait -n || { tail -n 40 logs/install_gpu.log logs/install_sim.log logs/download.log >&2; exit 1; }
+  "${SYNC[@]}" weights > logs/download.log 2>&1 &   # 57 GB for both models
+  for _ in "$@" sim weights; do
+    wait -n || { tail -n 40 logs/install_*.log logs/download.log >&2; touch logs/install_failed; exit 1; }
   done
+  rm -rf "$UV_CACHE_DIR"
   touch logs/installed
 }
+rm -f logs/install_failed
+if [ -f logs/installed ]; then :
+elif [ "${TRAIN_FIRST:-0}" = 1 ]; then
+  ONLY=.venv bash infra/setup_gpu.sh > logs/install_gpu.venv.log 2>&1 || { tail -n 40 logs/install_gpu.venv.log >&2; exit 1; }
+  (trap - EXIT; install .venv-sglang .venv-sam3) & INSTALLER=$!
+else
+  install .venv .venv-sglang .venv-sam3
+fi
 
 while sleep "$SAVE_EVERY" >/dev/null 2>&1; do "${SYNC[@]}" up || echo "saving failed; trying again later"; done & SAVER=$!
 LEFT=$(( $(awk "BEGIN {printf \"%d\", $MAX_HOURS * 3600}") - ($(date +%s) - START) ))

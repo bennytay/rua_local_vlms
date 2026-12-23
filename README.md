@@ -38,6 +38,7 @@ Every step is one script in `infra/steps/`, and running it again carries on from
 | `teacher` | the 27B's training runs and its test | A100 80GB |
 | `sft` | builds the samples, trains | A100 80GB |
 | `eval` | tests the 2B models, prints the report | 24 GB |
+| `student` | `sft` and `eval` in one go, once the teacher has played | A100 80GB |
 | `practice`, `score_and_distill`, `eval` | the Semi-OPD round, if needed | 24 GB, A100 80GB, 24 GB |
 
 Two ways to run them, both with a hard limit on time:

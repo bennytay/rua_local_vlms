@@ -112,6 +112,21 @@ def test_cpu_rendering_settings_reach_the_simulator(checkout):
     assert env["MUJOCO_GL"] == env["PYOPENGL_PLATFORM"] == "osmesa"
 
 
+def test_the_student_step_trains_then_tests_the_trained_model_first(checkout):
+    (checkout / "logs").mkdir()
+    (checkout / "logs/installed").touch()
+    calls = _run(checkout, "student", GRIPPER_ONLY="1")
+    assert _served(calls) == ["checkpoints/sft/final", "checkpoints/sft/final", "Qwen/Qwen3.5-2B"]
+    assert [c.split()[3] for c in calls if c.startswith("rua --config")][:4] == ["samples", "lengths", "train", "eval"]
+
+
+def test_the_student_step_stops_if_an_install_failed(checkout):
+    (checkout / "logs").mkdir()
+    (checkout / "logs/install_failed").touch()
+    out = subprocess.run(["bash", "infra/steps/student.sh"], cwd=checkout, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 1 and "an install failed" in out.stderr
+
+
 def _served(calls):
     return [c.split()[1] for c in calls if c.startswith("serve")]
 
@@ -154,7 +169,7 @@ def _run_pod(checkout, tmp_path, **env):
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin/uv").write_text(UV)
     (tmp_path / "bin/uv").chmod(0o755)
-    for path, text in (("setup_gpu.sh", "echo install >> calls.txt"), ("setup_sim.sh", "true"),
+    for path, text in (("setup_gpu.sh", "echo install$ONLY >> calls.txt"), ("setup_sim.sh", "true"),
                        ("steps/study.sh", "echo step >> calls.txt; sleep ${STEP_SECONDS:-0}; exit ${STEP_CODE:-0}")):
         (checkout / "infra" / path).write_text(text + "\n")
     out = subprocess.run(["bash", "infra/runpod/run.sh"], cwd=checkout, capture_output=True, text=True, timeout=60, env={
@@ -165,8 +180,15 @@ def _run_pod(checkout, tmp_path, **env):
 
 def test_the_pod_saves_whatever_happens(checkout, tmp_path):
     code, calls = _run_pod(checkout, tmp_path, STEP_CODE="3")
-    assert code == 3 and sorted(calls[2:4]) == ["install", "sync weights"]
-    assert calls[:2] + calls[4:] == ["sync check", "sync down", "step", "sync up"]
+    assert code == 3 and sorted(calls[2:6]) == ["install.venv", "install.venv-sam3", "install.venv-sglang", "sync weights"]
+    assert calls[:2] + calls[6:] == ["sync check", "sync down", "step", "sync up"]
+
+
+def test_the_pod_can_train_while_the_rest_installs(checkout, tmp_path):
+    code, calls = _run_pod(checkout, tmp_path, TRAIN_FIRST="1", STEP_SECONDS="3")
+    assert code == 0 and calls[2] == "install.venv" and calls[-1] == "sync up" and "step" in calls
+    assert {"install.venv-sam3", "install.venv-sglang", "sync weights"} <= set(calls)
+    assert (checkout / "logs/installed").exists() and not (checkout / "logs/install_failed").exists()
 
 
 def test_the_pod_stops_the_step_at_the_cap_and_saves(checkout, tmp_path):

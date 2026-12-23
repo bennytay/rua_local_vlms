@@ -135,6 +135,18 @@ class Trainer:
     # --- resuming -------------------------------------------------------------------------
 
     def save_last(self) -> None:
+        """A checkpoint that can't be written (a full disk, say) costs a line in the log, not the run."""
+        import shutil
+
+        self._last_checkpoint = time.monotonic()
+        try:
+            self._write_last()
+        except (OSError, RuntimeError) as exc:  # torch.save raises RuntimeError when a write fails
+            shutil.rmtree(self.output / "last.tmp", ignore_errors=True)
+            log.warning("no resumable checkpoint at step %d (%.0f GB free): %s", self.step,
+                        shutil.disk_usage(self.output).free / 1e9, exc)
+
+    def _write_last(self) -> None:
         """Weights + optimizer + counters, written to a temp dir then renamed (never half-written)."""
         import shutil
 
@@ -146,7 +158,6 @@ class Trainer:
                     "samples_seen": self.samples_seen}, tmp / "state.pt")
         shutil.rmtree(last, ignore_errors=True)
         tmp.rename(last)
-        self._last_checkpoint = time.monotonic()
         log.info("resumable checkpoint at step %d", self.step)
 
     def _resume(self) -> bool:
