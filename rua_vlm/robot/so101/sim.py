@@ -81,6 +81,10 @@ class World:
             self._sheet(spec, board, table_z)
         self.eye = eye or Eye.nominal()
         self.eye = self._mounted(mount_off_deg, mount_off_m)
+        if self.eye.in_hand[1, 3] < 0:  # its mount is on the other side of the hand too
+            mount, half = spec.body("wrist_camera_mount"), np.zeros(4)
+            mujoco.mju_mulQuat(half, np.array([0.0, 0, 0, 1]), mount.quat)
+            mount.pos, mount.quat = mount.pos * [-1, -1, 1], half
         pose = self.eye.in_hand @ CV_TO_GL
         spec.body("gripper").add_camera(name="wrist", pos=pose[:3, 3], quat=_quat(pose[:3, :3]),
                                         fovy=math.degrees(2 * math.atan(PLAIN[1] / 2 / PLAIN_FOCAL)))

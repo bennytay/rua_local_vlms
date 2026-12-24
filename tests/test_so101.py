@@ -207,7 +207,7 @@ def test_the_plate_does_instead_of_a_sheet(sim):
         down[:3, :3], down[:3, 3] = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], (x, y, table + 0.0059)
         touches.append((model.inverse(down, 0.0).q - world.zero[:5], jaw))
     collector = plate.PlateCollector(servos, sim.SimCamera(world), lambda raw: by_text(raw, "plate"), sim.PLATE.rim,
-                                     table + sim.PLATE.height, size, say=lambda _: None)
+                                     table + sim.PLATE.height, usual, say=lambda _: None)
     for _ in range(3000):
         q = np.radians(random.uniform([-25, -80, -20, 30, -150], [25, 10, 70, 95, 155]))
         view = eye.pose(model.hand(q))
@@ -221,7 +221,7 @@ def test_the_plate_does_instead_of_a_sheet(sim):
             collector.poll()
         if len(collector.shots) == plate.SHOTS:
             break
-    found = plate.calibrate_on_plate(collector.shots, touches, sim.PLATE.rim, sim.PLATE.height, size)
+    found = plate.calibrate_on_plate(collector.shots, touches, sim.PLATE.rim, sim.PLATE.height, usual)
     look = np.radians([0, -59, 30, 90, -90])
     true, ours = world.eye.pose(model.hand(look + world.zero[:5])), found.eye.pose(model.hand(look + found.zero))
     for at in ((0.2, -0.1, table), (0.28, 0.0, table), (0.2, 0.1, table)):

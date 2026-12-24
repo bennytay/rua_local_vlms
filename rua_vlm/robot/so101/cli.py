@@ -24,6 +24,7 @@ from . import model
 from . import plate as on_plate
 from .arm import Arm, Limits, OutOfReach
 from .calibrate import MIN_SHOTS, SQUARE_MM, Calibration, Collector, calibrate, find_board, print_board
+from .camera import Eye
 from .look import Area, best_look
 from .servos import JointMap, Servos, find_calibration, find_port
 
@@ -39,7 +40,7 @@ def _area(cfg: So101Config, table_z: float) -> Area:
 
 
 def connect(cfg: So101Config) -> Servos:
-    return Servos(cfg.port or find_port(), JointMap.load(cfg.joint_calibration or find_calibration()))
+    return Servos(cfg.port or find_port(), JointMap.load(cfg.joint_calibration or find_calibration(), cfg.roll_zero_deg))
 
 
 def _camera(cfg: So101Config):
@@ -48,9 +49,15 @@ def _camera(cfg: So101Config):
     return UsbCamera(cfg.camera, tuple(cfg.camera_size), cfg.camera_setup)
 
 
-def with_look(cal: Calibration, cfg: So101Config) -> Calibration:
+def usual_eye(cfg: So101Config) -> Eye:
+    return Eye.nominal(tuple(cfg.camera_size), cfg.camera_other_side)
+
+
+def with_look(cal: Calibration, cfg: So101Config, servos) -> Calibration:
     """The same with a pose to look from, found once (a few seconds) and saved."""
-    if cal.look:
+    if hasattr(servos, "map"):  # plan within what this arm's joints were calibrated for, not only the model's
+        model.narrow(*(end[:5] + cal.zero for end in servos.map.ends()))
+    if cal.look and model.within_limits(np.array(cal.look), 0.0):
         return cal
     joints, shown = best_look(cal.eye, _area(cfg, cal.table_z))
     cal = replace(cal, look=[float(v) for v in joints], shown=shown)
@@ -59,8 +66,6 @@ def with_look(cal: Calibration, cfg: So101Config) -> Calibration:
 
 
 def make_arm(servos, cfg: So101Config, cal: Calibration) -> Arm:
-    if hasattr(servos, "map"):  # plan within what this arm's joints were calibrated for, not only the model's
-        model.narrow(*(end[:5] + cal.zero for end in servos.map.ends()))
     return Arm(servos, Limits(speed=cfg.speed, table_z=cal.table_z), cal.eye.in_hand[:3, 3], cal.zero)
 
 
@@ -142,7 +147,7 @@ def run_calibration(cfg: So101Config, sam3_url: str, sheet_mm: float | None = No
             # the table may be lower than the arm's foot, on a clamp say
             table = float(np.mean([on_plate.lowest(*t) for t in touches]))
             print(f"The table is about {1000 * table:+.0f} mm from the arm's base.")
-            collector = on_plate.PlateCollector(servos, camera, segment, cfg.plate_rim, table + cfg.plate_height, tuple(cfg.camera_size))
+            collector = on_plate.PlateCollector(servos, camera, segment, cfg.plate_rim, table + cfg.plate_height, usual_eye(cfg))
             shots, least = on_plate.SHOTS, on_plate.MIN_SHOTS
         print(f"Hold the hand 10 to 25 cm above the {collector.thing} so that the camera sees most of it, and keep still until "
               f"it says so. Then move somewhere else: higher, lower, left, right, tipped, and with the wrist turned every "
@@ -159,7 +164,7 @@ def run_calibration(cfg: So101Config, sam3_url: str, sheet_mm: float | None = No
         if camera is not None:
             camera.close()
     found = calibrate(collector.shots, tuple(cfg.camera_size)) if sheet_mm else on_plate.calibrate_on_plate(
-        collector.shots, touches, cfg.plate_rim, cfg.plate_height, tuple(cfg.camera_size))
+        collector.shots, touches, cfg.plate_rim, cfg.plate_height, usual_eye(cfg))
     found.save(cfg.calibration)
     print(f"Something the camera sees on the table is placed within {found.off_mm:.1f} mm (typically; "
           f"{found.off_mm_95:.1f} mm at worst). Table {1000 * found.table_z:+.0f} mm from the arm's base. "
@@ -167,16 +172,16 @@ def run_calibration(cfg: So101Config, sam3_url: str, sheet_mm: float | None = No
     if not found.good:
         print(f"That is more than the bowl allows. Check that the {collector.thing} didn't move, its size is right and the "
               "camera's screws are tight, and do it again with more varied poses.")
-    found = with_look(found, cfg)
+    found = with_look(found, cfg, servos)
     print(f"From where it looks, the camera sees {found.shown:.0%} of the work area. Saved to {cfg.calibration}.")
 
 
 def check(cfg: So101Config, sam3_url: str, sheet_mm: float | None = None) -> None:
     """Moves: to the start pose, to look, and to three places on the plate's rim (or corners of the sheet)."""
     segment = None if sheet_mm else plate_finder(sam3_url)
-    cal = with_look(Calibration.load(cfg.calibration), cfg)
     servos, camera = connect(cfg), None
     try:
+        cal = with_look(Calibration.load(cfg.calibration), cfg, servos)
         camera = _camera(cfg)
         targets = sheet_corners(cal, sheet_mm / 1000) if sheet_mm else rim_places(cal, cfg, segment)
         point_at(make_arm(servos, cfg, cal), camera, cal, cfg, targets)
@@ -268,7 +273,7 @@ def play_once(cfg: StudyConfig, servos, camera, generator, instruction: str, *, 
     from .session import GIVE_UP_AFTER, play, scale
 
     so101 = cfg.so101
-    cal = with_look(Calibration.load(so101.calibration), so101)
+    cal = with_look(Calibration.load(so101.calibration), so101, servos)
     sampling = Sampling(temperature=cfg.play.temperature, top_p=cfg.play.top_p, max_new_tokens=cfg.play.max_new_tokens,
                         seed=1000 * cfg.seed)  # each turn adds its number
     gateway = RecordingGateway(generator, PromptRenderer(cfg.model.teacher), sampling, GIVE_UP_AFTER)

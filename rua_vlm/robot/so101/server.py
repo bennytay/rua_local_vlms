@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import math
 
+import cv2
 import numpy as np
 
 from .. import harness  # noqa: F401  (puts rua_harness on the path)
@@ -235,8 +236,9 @@ class So101Server:
         robot = covered(view, hand, model.hand_parts(jaw)) | ~view.seen
         size = view.seen.shape[0]
         # what the lens doesn't reach: the table's colour rather than black, which looks like a thing
-        if (view.seen & ~robot).any() and (name == "agentview" or self.table_colour is None):
-            self.table_colour = np.median(view.image[view.seen & ~robot][::7], axis=0)
+        rim = view.seen & ~robot & (cv2.erode(view.seen.astype(np.uint8), np.ones((31, 31), np.uint8), borderValue=1) == 0)
+        if rim.any() and (name == "agentview" or self.table_colour is None):
+            self.table_colour = np.median(view.image[rim], axis=0)  # the work area's edge: dishes can fill most of its middle
         view.image[~view.seen] = 128 if self.table_colour is None else self.table_colour
         return {"obs": {"step": self.steps, "images": {name: view.image}, "robot": {name: robot}, "cameras": {name: {
             "focal": view.k[0, 0], "k": view.k, "pose": self.to_model(view.pose @ CV_TO_GL), "width": size,

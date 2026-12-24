@@ -291,7 +291,7 @@ class Arm:
             self.servos.sleep(max(TICK_S, abs(gap - start_gap) / steps / 0.09))
             now = self.joints()
             if closing and now[5] - self.goal[5] > JAW_BEHIND:
-                return self._squeeze(tool, pitch, now)
+                return self._squeeze(self._bring_other(tool, pitch, now), pitch, self.joints())
         still = now[5]
         for _ in range(25):
             self.servos.sleep(0.06)
@@ -302,6 +302,25 @@ class Arm:
         if closing and self.gap(now) > max(gap + 0.003 if gap > self.closed else 0.0, self.closed + HOLDS):
             return self._squeeze(tool, pitch, now)
         return self.gap(now)
+
+    def _bring_other(self, tool: np.ndarray, pitch: float, now: np.ndarray) -> np.ndarray:
+        """The moving jaw met something. If the grasp was off its middle, the other jaw isn't there yet: a bowl's rim
+        was only leaned on, and stayed behind. So the hand comes along until the jaws can't close any further.
+        Returns the grasp's new place."""
+        tool, width, q = tool.copy(), self.gap(now), self.goal[:5].copy()
+        while width > 0.004:
+            width -= 0.002
+            place = tool[:3, 3] + 0.001 * tool[:3, 1]  # the moving jaw stays where it is
+            new = model.solve(place, pitch, tool[:3, 1], width, q)
+            if new is None or not model.within_limits(new, 0.0):
+                break
+            q, tool[:3, 3] = new, place
+            self.goal = np.append(q, model.jaw_of(width))
+            self._send(self.goal)
+            self.servos.sleep(0.04)
+            if self.joints()[5] - self.goal[5] > JAW_BEHIND:
+                break
+        return tool
 
     def _squeeze(self, tool: np.ndarray, pitch: float, now: np.ndarray) -> float:
         """Something is between the jaws: centre on it and keep pressing."""

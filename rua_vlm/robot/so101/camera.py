@@ -96,11 +96,14 @@ class Eye:
     in_hand: np.ndarray  # camera to hand, x right, y down, z ahead
 
     @classmethod
-    def nominal(cls, size: tuple[int, int] = SIZE) -> Eye:
-        """The official hex-nut mount: beside the hand, tipped 25 degrees toward the fingertips."""
+    def nominal(cls, size: tuple[int, int] = SIZE, other_side: bool = False) -> Eye:
+        """The official hex-nut mount: beside the hand, tipped 25 degrees toward the fingertips. `other_side`: the
+        same turned half round the fingers' axis, so that the moving jaw is on the left of the picture."""
         t = np.eye(4)
         t[:3, :3] = [[1, 0, 0], [0, -0.9058, -0.4238], [0, 0.4238, -0.9058]]
         t[:3, 3] = (0.0025, 0.0734, 0.0066)
+        if other_side:
+            t = np.diag([-1.0, -1.0, 1.0, 1.0]) @ t
         return cls(Lens.nominal(size), t)
 
     def pose(self, hand: np.ndarray) -> np.ndarray:
