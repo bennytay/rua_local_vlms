@@ -20,6 +20,7 @@ import numpy as np
 from .. import harness  # noqa: F401  (puts rua_harness on the path)
 
 from rua_harness.benches import armhost  # isort: skip
+from rua_harness.benches.armhost import opening_of  # noqa: F401  # isort: skip
 from rua_harness.benches.libero.session import LiberoSession  # isort: skip
 from rua_harness.kernel import host as kernel  # isort: skip
 from rua_harness.runtime import card  # isort: skip
@@ -49,12 +50,15 @@ def shapes(cfg: So101Config) -> tuple[Shape, Shape]:
             Shape("plate", cfg.plate_rim, min(cfg.plate_base, cfg.plate_rim - WALL_M), cfg.plate_height))
 
 
-def scale(cfg: So101Config) -> float:
+def scale(cfg: So101Config) -> tuple[float, float]:
     """The 2B tends to grasp 4 cm from a bowl's middle, whatever the bowl measures: right for the one it was
     trained with, inside a wider one. So with a wide bowl everything it is told is shrunk until the bowl has that
-    size, or a little less so that the open jaws' outer one clears the rim by more, and what it says is stretched again."""
+    size, or a little less so that the open jaws' outer one clears the rim by more, and what it says is stretched
+    again. Upward it is told of a bowl as high as the one it knows. Returns the factors along the table and up."""
     known = LIBERO_SHAPES[0].rim_radius
-    return 0.9 * known / cfg.bowl_rim if cfg.bowl_rim > 1.15 * known else 1.0
+    if cfg.bowl_rim <= 1.15 * known:
+        return 1.0, 1.0
+    return 0.9 * known / cfg.bowl_rim, LIBERO_SHAPES[0].height / cfg.bowl_height
 
 
 def full_name(shape: Shape, instruction: str) -> str:
@@ -183,8 +187,12 @@ class So101Session(LiberoSession):
     def __init__(self, server: So101Server, cfg: So101Config, instruction: str):
         super().__init__({"task_name": "libero_spatial_t0", "eval_seed": 0}, python=sys.executable, profile="libero")
         self._server, self.instructed, self.budget = server, instruction, cfg.step_limit
-        self.shapes = [replace(s, rim_radius=k * s.rim_radius, base_radius=k * s.base_radius, height=k * s.height, floor=k * s.floor)
-                       for k in [server.scale] for s in shapes(cfg)]
+        if cfg.aim_help:
+            from .aim import AimedHost
+
+            self.host_class = AimedHost
+        self.shapes = [replace(s, rim_radius=k * s.rim_radius, base_radius=k * s.base_radius, height=up * s.height, floor=up * s.floor)
+                       for k, up in [server.scale[1:]] for s in shapes(cfg)]
 
     def start_server(self, log_path: Path) -> None:
         self.server = self._server
@@ -194,7 +202,7 @@ class So101Session(LiberoSession):
 
     def place_words(self, item: Placed) -> str:
         """Where something stands, for whoever set the table."""
-        x, y = (np.array([item.x, item.y]) - self._server.shift[:2]) / self._server.scale
+        x, y = (np.array([item.x, item.y]) - self._server.shift[:2]) / self._server.scale[:2]
         away = math.hypot(x, y)
         far = "" if NEAR_M < away < FAR_M else f": keep it {100 * NEAR_M:.0f} to {100 * FAR_M:.0f} cm from the base"
         return (f"{item.shape.words}: {100 * x:.0f} cm in front of the base's middle, {100 * abs(y):.0f} cm to its "

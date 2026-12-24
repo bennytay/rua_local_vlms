@@ -40,11 +40,11 @@ CLEAR_M = 0.11  # from here down it isn't lowered below where the hand is: thing
 
 class So101Server:
     def __init__(self, arm: Arm, camera, calibration: Calibration, area: Area, *, model_table_z: float,
-                 shift_x: float = 0.0, scale: float = 1.0):
+                 shift_x: float = 0.0, scale: tuple[float, float] = (1.0, 1.0)):
         self.arm, self.camera, self.cal, self.area = arm, camera, calibration, area
-        # a metre is `scale` metres to the model; the work area's middle stays where it is without that
-        self.scale, middle = scale, area.middle[0]
-        self.shift = np.array([shift_x + (1 - scale) * middle, 0.0, model_table_z - scale * calibration.table_z])
+        # a metre is this many to the model, along the table and up; the work area's middle stays where it is
+        self.scale = np.array([scale[0], scale[0], scale[1]])
+        self.shift = np.array([shift_x + (1 - scale[0]) * area.middle[0], 0.0, model_table_z - scale[1] * calibration.table_z])
         self.look_joints = np.asarray(calibration.look, float)
         self.like = rotation_of(90.0, 0.0, 0.0)  # which way round the hand was last asked to be
         self.table_colour = None
@@ -145,7 +145,7 @@ class So101Server:
 
     def _arrived(self, moved, before: np.ndarray, asked: np.ndarray) -> dict:
         after = self.arm.tool()
-        far = float(np.linalg.norm(after[:3, 3] - before[:3, 3]))
+        far = float(np.linalg.norm((after - before)[:3, 3] * self.scale))  # as the model sees it
         turn = model.angle_between(before[:3, :3], after[:3, :3])
         steps = math.ceil(max(far / SIM_SPEED, turn / SIM_TURN) / SIM_STEP_S) + SETTLE_STEPS
         self.steps += steps
@@ -252,8 +252,8 @@ class So101Server:
         raw = self.camera.read()
         pose = self.cal.eye.pose(hand)
         up = model.same_way(self.arm.tool(joints)[:3, :3], self.like)[:, 2]
-        rotation_ = looking(pose[:3, 3] + pose[:3, 2], pose[:3, 3], up)
-        return self._picture("wrist", self.cal.eye.view(raw, hand, rotation_, WRIST_FOV), hand, joints[5])
+        rotation_ = looking(pose[:3, 2] * self.scale, np.zeros(3), up)
+        return self._picture("wrist", self.cal.eye.view(raw, hand, rotation_, WRIST_FOV, stretch=self.scale), hand, joints[5])
 
     def op_look(self) -> dict:
         """Up to where the camera sees the whole work area, a picture, and back. Uses no steps."""
@@ -269,7 +269,7 @@ class So101Server:
             self._must(self.arm.follow(self.arm.swing(came_from)))
         except OutOfReach as exc:
             raise ServoError(f"the arm can't go and look: {exc}") from exc
-        return {**self._picture("agentview", picture(self.cal.eye, raw, hand, self.area), hand, joints[5]),
+        return {**self._picture("agentview", picture(self.cal.eye, raw, hand, self.area, self.scale), hand, joints[5]),
                 "proprio": self.proprio()}
 
     @staticmethod

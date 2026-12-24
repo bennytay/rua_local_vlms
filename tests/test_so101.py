@@ -165,8 +165,10 @@ class UnsureSam:
         return sorted(found, key=lambda f: -f[1])
 
 
-def test_an_arm_calibrated_with_the_board_puts_the_bowl_on_the_plate(sim, tmp_path):
-    """The camera is mounted 5 degrees and 6 mm off, the joints' zeros 2 degrees and the gears have play."""
+@pytest.mark.parametrize("script", ["so101_red_bowl.py", "so101_middle.py"])
+def test_an_arm_calibrated_with_the_board_puts_the_bowl_on_the_plate(sim, tmp_path, script):
+    """The camera is mounted 5 degrees and 6 mm off, the joints' zeros 2 degrees and the gears have play. One script
+    aims at the bowl's empty middle, which works with `aim_help`."""
     from rua_vlm.config import load_config
     from rua_vlm.generate import make_generator
     from rua_vlm.robot.sam3_http import Server
@@ -177,11 +179,12 @@ def test_an_arm_calibrated_with_the_board_puts_the_bowl_on_the_plate(sim, tmp_pa
     threading.Thread(target=sam.serve_forever, daemon=True).start()
     cfg = load_config(None, [f"play.sam3_url=http://127.0.0.1:{sam.server_address[1]}",
                              f"model.teacher={HERE / 'fixtures' / 'tiny_qwen'}", f"so101.output={tmp_path / 'runs'}",
-                             f"so101.calibration={tmp_path / 'calibration.json'}"])
+                             f"so101.calibration={tmp_path / 'calibration.json'}",
+                             f"so101.aim_help={str(script == 'so101_middle.py').lower()}"])
     found = calibrate_simulated(cfg.so101, off)
     assert found.good
     world = sim.World({"bowl": (sim.RED_BOWL, 0.25, -0.09), "plate": (sim.PLATE, 0.23, 0.08)}, **off)
-    episode = play_once(cfg, sim.SimServos(world), sim.SimCamera(world), make_generator(f"script:{HERE / 'scripts' / 'so101_red_bowl.py'}"),
+    episode = play_once(cfg, sim.SimServos(world), sim.SimCamera(world), make_generator(f"script:{HERE / 'scripts' / script}"),
                         "pick up the red bowl and place it on the plate")
     sam.shutdown()
     bowl, plate = world.where("bowl"), world.where("plate")
