@@ -34,6 +34,7 @@ SETTLE_S = 1.2
 LAID_M = 0.03  # near enough to where it lay to switch off
 JAW_BEHIND = math.radians(7)  # the jaw stopped on something
 HOLDS = 0.0004  # jaws told to close that stay this much (m, 4 of the servo's ticks) farther apart than when empty hold something
+TUG_M, FELT = 0.025, 0.0002  # see `tug`; 2 of the servo's ticks
 SQUEEZE = math.radians(12)  # how far past the touch the jaw's goal is set, which is what grips
 HOT, LOW_VOLTS = 65.0, 4.5  # deg C; the arm's supply is 5 to 7.4 V, or 12 V
 
@@ -333,6 +334,26 @@ class Arm:
         self._send(self.goal)
         self.servos.sleep(0.3)
         return self.gap()
+
+    def tug(self) -> bool:
+        """The jaws closed and read as empty, but a thin wall reads almost the same: once dragged a bowl along
+        unnoticed. Lifted a little, a wall presses them apart. If so they grip it, and either way the hand goes back.
+        Rather once too often than not: carrying nothing does no harm."""
+        low = self.goal.copy()
+        up = self.tool(low)
+        up[2, 3] += TUG_M
+        try:
+            self.follow(self.line(up))
+        except OutOfReach:
+            return False
+        now = self.joints()
+        held = self.gap(now) > self.closed + FELT
+        if held:
+            self._squeeze(self.tool(self.goal), self.goal[1:4].sum(), now)
+        back = self.tool(self.goal)
+        back[2, 3] -= TUG_M
+        self.follow(self.line(back))
+        return held
 
     def learn_closed(self) -> None:
         """Close the empty jaws and note what they read, which differs a little from arm to arm."""

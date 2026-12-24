@@ -21,7 +21,7 @@ from rua_harness.benches.pose import rotation_of  # isort: skip
 from rua_harness.benches.session import SimError, SimRefused  # isort: skip
 
 from . import model
-from .arm import Arm, OutOfReach
+from .arm import FELT, HOLDS, Arm, OutOfReach
 from .calibrate import Calibration
 from .camera import CV_TO_GL, CameraError, View, covered, looking
 from .look import Area, picture
@@ -35,6 +35,7 @@ HOME = (0.22, 0.0, 0.085)  # the grasp point above the table, the hand straight 
 WRIST_FOV = math.radians(75)  # LIBERO's wrist camera
 LOOK_JAW = 0.0  # the jaws nearly closed, so that they hide less
 LOWEST_CLAMP_M = 0.06  # a point too high to reach is lowered, but not below this above the table
+TUG_BELOW_M = 0.08  # above the table: higher there is nothing to grip
 CLEAR_M = 0.11  # from here down it isn't lowered below where the hand is: things on the table may be in the way
 
 
@@ -89,7 +90,9 @@ class So101Server:
         return {"tcp": tool, "width": self.width(self.arm.gap(joints)), "joints": joints[:5]}
 
     def width(self, gap: float) -> float:
-        return max(0.0, gap - self.arm.closed)  # 0 is closed on nothing, as in the simulator
+        width = max(0.0, gap - self.arm.closed)  # 0 is closed on nothing, as in the simulator
+        # what was felt between the jaws stays held, however thin it reads, until they meet
+        return max(width, 1.01 * HOLDS) if self.arm.gripping and width > FELT else width
 
     def _reply(self, result: dict) -> dict:
         now = self.proprio()
@@ -219,6 +222,9 @@ class So101Server:
 
     def op_gripper(self, opening) -> dict:
         width = self.width(self.arm.grip(float(opening) * model.STROKE))
+        low = self.arm.tool(self.arm.goal)[2, 3] < self.cal.table_z + TUG_BELOW_M
+        if float(opening) < 0.01 and not self.arm.gripping and low and self.arm.tug():
+            width = self.width(self.arm.gap())
         self.steps += GRIP_STEPS
         level = 1.0 - 2.0 * float(opening)
         return self._reply({"width": width, "level": level, "goal": level, "steps": GRIP_STEPS})

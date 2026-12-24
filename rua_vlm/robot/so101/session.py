@@ -72,7 +72,8 @@ def full_name(shape: Shape, instruction: str) -> str:
 
 def off(point, thing: Placed) -> float:
     """How far (m) from the thing's middle, along the table."""
-    return math.hypot(point[0] - thing.x, point[1] - thing.y)
+    x, y = (point.x, point.y) if isinstance(point, Placed) else point[:2]
+    return math.hypot(x - thing.x, y - thing.y)
 
 
 class So101Host(GripperOnlyHost):
