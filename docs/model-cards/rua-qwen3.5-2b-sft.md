@@ -22,7 +22,7 @@ The model gets a task and camera pictures and replies with a short Python script
 
 **It is not useful on its own.** It needs [Fast-RUA's harness](https://github.com/roboterax/Fast-RUA), which supplies the prompt and runs the scripts, and [SAM 3](https://huggingface.co/facebook/sam3), which finds the objects. In simulation, depth cameras turn what SAM 3 finds into 3D positions. The setup is in [bennytay/rua_local_vlms](https://github.com/bennytay/rua_local_vlms).
 
-For a Mac, there is an [8-bit MLX version](https://huggingface.co/bennytay07/rua-qwen3.5-2b-sft-mlx-8bit).
+To run it on a Mac, convert it to MLX with `rua mac export`, as in the [real-arm guide](https://github.com/bennytay/rua_local_vlms/blob/main/docs/so101.md).
 
 ## Results
 
@@ -82,7 +82,7 @@ The log is in [`train_log.jsonl`](train_log.jsonl), the full config in [`configs
 - **One job.** It was trained and tested only on picking up a bowl and putting it on a plate.
 - **The drawer task.** It solves 0 of 10 attempts at the one task where the bowl is in a drawer. The teacher also solves 0 of 10, so that task was left out of training.
 - **One training seed.** With 100 attempts per model, small differences could be noise.
-- **Real arm.** The 8-bit version put the bowl on the plate in 2 of 3 attempts on a real SO-101, using only the gripper camera. Extra code (`aim_help`) corrected its aim there. The simulation scores above do not use that code.
+- **Real arm.** An 8-bit MLX copy put the bowl on the plate in 2 of 3 attempts on a real SO-101, using only the gripper camera. Extra code (`aim_help`) corrected its aim there. The simulation scores above do not use that code.
 - **No safety layer.** On a real arm, use speed and workspace limits and keep a person ready to stop it.
 
 ## Licence and credits
