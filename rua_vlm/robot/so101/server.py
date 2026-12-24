@@ -35,6 +35,7 @@ HOME = (0.22, 0.0, 0.085)  # the grasp point above the table, the hand straight 
 WRIST_FOV = math.radians(75)  # LIBERO's wrist camera
 LOOK_JAW = 0.0  # the jaws nearly closed, so that they hide less
 LOWEST_CLAMP_M = 0.06  # a point too high to reach is lowered, but not below this above the table
+CLEAR_M = 0.11  # from here down it isn't lowered below where the hand is: things on the table may be in the way
 
 
 class So101Server:
@@ -114,7 +115,7 @@ class So101Server:
         """(joints on the way, pose it ends at, what the harness wants to know about reach)."""
         why, table = "", self.cal.table_z
         here = self.arm.tool(self.arm.goal)[2, 3]
-        lowest = max(table + LOWEST_CLAMP_M, min(here, pose[2, 3]))
+        lowest = max(table + LOWEST_CLAMP_M, min(here, pose[2, 3], table + CLEAR_M))
         pose = pose.copy()
         while True:
             try:

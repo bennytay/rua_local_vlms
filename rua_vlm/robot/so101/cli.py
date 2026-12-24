@@ -40,7 +40,7 @@ def _area(cfg: So101Config, table_z: float) -> Area:
 
 
 def connect(cfg: So101Config) -> Servos:
-    return Servos(cfg.port or find_port(), JointMap.load(cfg.joint_calibration or find_calibration(), cfg.roll_zero_deg))
+    return Servos(cfg.port or find_port(), JointMap.load(cfg.joint_calibration or find_calibration(), cfg.roll_zero_deg), cfg.grip_force)
 
 
 def _camera(cfg: So101Config):
@@ -241,7 +241,7 @@ def point_at(arm: Arm, camera, cal: Calibration, cfg: So101Config, find, *, ask:
             if len(pointed) == 3:
                 break
             over, down = server.home_pose(), server.home_pose()
-            over[:3, 3], down[:3, 3] = at + [0, 0, 0.05], at + [0, 0, model.TIP_BELOW + 0.005]
+            over[:3, 3], down[:3, 3] = at + [0, 0, 0.05], at + [0, 0, model.TIP_BELOW + 0.008]
             way, _, _ = server._plan(over, 0.0)  # or as high over it as the arm gets
             if way is None or not arm.reach(down, 0.0).ok:
                 continue
@@ -252,7 +252,7 @@ def point_at(arm: Arm, camera, cal: Calibration, cfg: So101Config, find, *, ask:
                 continue
             pointed.append(at)
             if ask:
-                input("The closed fingertips should be just above the plate's rim (on the sheet: a corner where black squares "
+                input("The closed fingertips should be about 1 cm above the plate's rim (on the sheet: a corner where black squares "
                       "meet). How far off is it? (More than 1 cm: calibrate again.) Enter for the next. ")
             way, _, _ = server._plan(over, 0.0)
             if way is not None:

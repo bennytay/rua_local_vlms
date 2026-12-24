@@ -131,6 +131,7 @@ class So101Config:
     # Added to x in everything the model is told and says, so that the work area has the coordinates it had in
     # training, where the arm was bigger and stood farther back.
     shift_x: float = 0.35
+    grip_force: float = 0.4  # share of the jaw servo's full force; more holds better and heats it more
     step_limit: int = 220  # LIBERO-Spatial's budget, counted as the simulator would
     output: str = "runs/so101"
 
