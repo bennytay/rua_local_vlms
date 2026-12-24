@@ -25,6 +25,7 @@ JAW_CLOSED, JAW_OPEN = math.radians(-10.0), math.radians(100.0)  # the ends of t
 # register: address, bytes (STS3215's table)
 MIN_LIMIT, MAX_LIMIT, HOMING = (9, 2), (11, 2), (31, 2)
 TORQUE_ON, ACCELERATION, GOAL, TORQUE_LIMIT, PRESENT = (40, 1), (41, 1), (42, 2), (48, 2), (56, 2)
+OVERLOAD, LOCK = (36, 1), (55, 1)
 STATE_BYTES = 8  # position, speed, load (2 each), voltage, temperature, from PRESENT on
 
 
@@ -104,10 +105,10 @@ def find_port() -> str:
 class Servos:
     """What `arm.Arm` drives. `sim.SimServos` is the other one."""
 
-    def __init__(self, port: str, joints: JointMap):
+    def __init__(self, port: str, joints: JointMap, grip_force: float = 0.4):
         import scservo_sdk as sdk
 
-        self.sdk, self.map = sdk, joints
+        self.sdk, self.map, self.grip_force = sdk, joints, min(grip_force, 0.5)
         self.port = sdk.PortHandler(port)
         # the package waits too briefly for USB adapters that answer late; LeRobot patches the same method
         self.port.setPacketTimeout = self._set_timeout
@@ -169,10 +170,15 @@ class Servos:
         if self._goal.txPacket() != self.sdk.COMM_SUCCESS:
             raise ServoError("the servos' USB adapter does not take commands: check its cable")
 
-    def power(self, on: bool, jaw_force: float = 0.5) -> None:
+    def power(self, on: bool) -> None:
         """Switch the motors. On: they hold where they are, as the goal is set there first."""
         if on:
-            self._set(6, TORQUE_LIMIT, int(1000 * jaw_force))
+            self._set(6, TORQUE_LIMIT, int(1000 * self.grip_force))
+            # After 2 s above this share of its force the servo falls back to a fifth of it and what it holds slips;
+            # LeRobot sets it to a quarter. With the lock on, the servo forgets this when its power goes. It gets
+            # warm meanwhile: `Arm.check_health` watches that.
+            self._set(6, LOCK, 1)
+            self._set(6, OVERLOAD, int(100 * self.grip_force) + 10)
             for i in IDS:
                 self._set(i, ACCELERATION, 254)
             self.write(self.read().joints)
