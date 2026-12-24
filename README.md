@@ -21,8 +21,8 @@ Success on LIBERO-Spatial, in simulation:
 | Model | Black bowl | Green bowl (not in training) |
 |---|---|---|
 | Fast-RUA-27B (teacher) | 90/100 | 18/20 |
-| **Qwen3.5-2B, SFT** | **85/100** | **17/20** |
-| Qwen3.5-2B, SFT + Semi-OPD | 83/100 | 12/20 |
+| **[Qwen3.5-2B, SFT](https://huggingface.co/bennytay07/rua-qwen3.5-2b-sft)** | **85/100** | **17/20** |
+| [Qwen3.5-2B, SFT + Semi-OPD](https://huggingface.co/bennytay07/rua-qwen3.5-2b-semi-opd) | 83/100 | 12/20 |
 | Qwen3.5-2B, untrained | 0/30 | |
 
 - **SFT:** supervised fine-tuning on 492 successful teacher runs.
