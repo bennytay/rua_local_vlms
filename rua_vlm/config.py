@@ -131,6 +131,9 @@ class So101Config:
     # Added to x in everything the model is told and says, so that the work area has the coordinates it had in
     # training, where the arm was bigger and stood farther back.
     shift_x: float = 0.35
+    # The model picks the thing, the place and the moment; where exactly on the rim to grip and where to let go is
+    # worked out for it (robot/so101/aim.py). To be named wherever a result is reported.
+    aim_help: bool = False
     grip_force: float = 0.4  # share of the jaw servo's full force; more holds better and heats it more
     step_limit: int = 220  # LIBERO-Spatial's budget, counted as the simulator would
     output: str = "runs/so101"

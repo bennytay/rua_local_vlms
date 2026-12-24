@@ -28,13 +28,13 @@ class Area:
         return np.column_stack([xs.ravel(), ys.ravel(), np.full(n * n, self.z)])
 
 
-def picture(eye: Eye, raw: np.ndarray, hand: np.ndarray, area: Area) -> View:
+def picture(eye: Eye, raw: np.ndarray, hand: np.ndarray, area: Area, stretch: np.ndarray | float = 1.0) -> View:
     """The area as seen from across the table: the robot's side at the top, its left on the right."""
     origin = eye.pose(hand)[:3, 3]
-    rotation = looking(area.middle, origin, np.array([-1.0, 0.0, 0.0]))
-    local = (area.points(5) - origin) @ rotation
+    rotation = looking((area.middle - origin) * stretch, np.zeros(3), np.array([-1.0, 0.0, 0.0]))
+    local = (area.points(5) - origin) * stretch @ rotation
     widest = float(np.abs(local[:, :2] / local[:, 2:]).max())
-    return eye.view(raw, hand, rotation, 2 * math.atan(min(widest * 1.08, math.tan(math.radians(60)))))
+    return eye.view(raw, hand, rotation, 2 * math.atan(min(widest * 1.08, math.tan(math.radians(60)))), stretch=stretch)
 
 
 def shows(eye: Eye, q: np.ndarray, area: Area, jaw: float = 0.0) -> float:

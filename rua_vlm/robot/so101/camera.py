@@ -64,15 +64,17 @@ class Lens:
 
 @dataclass(frozen=True)
 class View:
-    """A plain picture: `pose` is camera to base with x right, y down, z ahead."""
+    """A plain picture: `pose` is camera to base with x right, y down, z ahead. `stretch`: it was taken of a world
+    drawn out by these factors along the base's axes, from the same place."""
 
     image: np.ndarray
     seen: np.ndarray  # bool: the lens saw this pixel
     k: np.ndarray
     pose: np.ndarray
+    stretch: np.ndarray | float = 1.0
 
     def pixels(self, points: np.ndarray) -> np.ndarray:
-        local = (np.asarray(points, float) - self.pose[:3, 3]) @ self.pose[:3, :3]
+        local = (np.asarray(points, float) - self.pose[:3, 3]) * self.stretch @ self.pose[:3, :3]
         with np.errstate(divide="ignore", invalid="ignore"):
             flat = local[:, :2] / local[:, 2:]
         flat[local[:, 2] < 0.005] = np.nan
@@ -109,14 +111,17 @@ class Eye:
     def pose(self, hand: np.ndarray) -> np.ndarray:
         return hand @ self.in_hand
 
-    def view(self, raw: np.ndarray, hand: np.ndarray, rotation: np.ndarray, fov: float, size: int = 512) -> View:
-        """The picture a plain square camera at this place would take, turned `rotation`, `fov` (rad) across."""
+    def view(self, raw: np.ndarray, hand: np.ndarray, rotation: np.ndarray, fov: float, size: int = 512,
+             stretch: np.ndarray | float = 1.0) -> View:
+        """The picture a plain square camera at this place would take, turned `rotation`, `fov` (rad) across.
+        Of a world drawn out by `stretch`, a plain camera's picture is one of the real world too: each pixel's ray only
+        points elsewhere."""
         pose = self.pose(hand)
         focal = 0.5 * size / math.tan(fov / 2)
         k = np.array([[focal, 0, (size - 1) / 2], [0, focal, (size - 1) / 2], [0, 0, 1.0]])
         ys, xs = np.mgrid[:size, :size]
         rays = np.stack([(xs.ravel() - k[0, 2]) / focal, (ys.ravel() - k[1, 2]) / focal, np.ones(size * size)], axis=1)
-        at = self.lens.pixels(rays @ (pose[:3, :3].T @ rotation).T)
+        at = self.lens.pixels(rays @ rotation.T / stretch @ pose[:3, :3])
         w, h = self.lens.size
         with np.errstate(invalid="ignore"):
             seen = (at[:, 0] >= 0) & (at[:, 0] <= w - 1) & (at[:, 1] >= 0) & (at[:, 1] <= h - 1)
@@ -127,7 +132,7 @@ class Eye:
         image = cv2.remap(source, at[..., 0], at[..., 1], cv2.INTER_LINEAR, borderValue=(0, 0, 0))
         out = np.eye(4)
         out[:3, :3], out[:3, 3] = rotation, pose[:3, 3]
-        return View(image, seen.reshape(size, size), k, out)
+        return View(image, seen.reshape(size, size), k, out, stretch)
 
 
 def covered(view: View, hand: np.ndarray, parts: list[np.ndarray], grow: int = 9) -> np.ndarray:

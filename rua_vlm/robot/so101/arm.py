@@ -33,7 +33,7 @@ ARRIVED_M, SETTLED_M = 0.010, 0.002
 SETTLE_S = 1.2
 LAID_M = 0.03  # near enough to where it lay to switch off
 JAW_BEHIND = math.radians(7)  # the jaw stopped on something
-HOLDS = 0.0007  # jaws told to close that stay this much (m) farther apart than when empty hold something
+HOLDS = 0.0004  # jaws told to close that stay this much (m, 4 of the servo's ticks) farther apart than when empty hold something
 SQUEEZE = math.radians(12)  # how far past the touch the jaw's goal is set, which is what grips
 HOT, LOW_VOLTS = 65.0, 4.5  # deg C; the arm's supply is 5 to 7.4 V, or 12 V
 

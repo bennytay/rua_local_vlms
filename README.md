@@ -98,6 +98,11 @@ alias arm='rua --config configs/so101.yaml so101'
    arm play --model mlx:runs/mac/models/4bit --task "pick up the black bowl and place it on the plate"
    ```
 
+If the model misses the rim, `so101.aim_help: true` (off by default) lets it choose the thing, the place and the moment,
+and works out the exact spots itself: which point of the bowl's rim to grip, and where the bowl's middle is over the
+plate's. `rua_vlm/robot/so101/aim.py` lists every change it makes. Name it wherever you report a result.
+`so101.step_limit: 400` gives the model time for a second try.
+
 The arm moves at up to 12 cm/s, plans around the table and itself (not around other things), stops when it is held
 back, and lies down where it lay when the attempt ends. Ctrl-C stops it and holds it still until you have it in
 your hand. A solved attempt is one where the camera, looking again after the bowl was let go, sees it on the plate. It
