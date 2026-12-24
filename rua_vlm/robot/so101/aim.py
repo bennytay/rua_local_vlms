@@ -10,7 +10,8 @@ as it says). Whoever reports a result must name it.
 2. Bowl in the hand, sent to somewhere over the plate: the hand goes where the bowl's middle is over the plate's.
    Sent low there, it goes down until the bowl stands; stopping on the plate counts as having arrived.
 3. Hand opened over the plate: the bowl is set down first, not dropped.
-4. From a rim or the plate the hand first goes straight up, then sideways.
+4. Empty hand sent low over the plate while the bowl stands elsewhere: it goes there, and is told where the bowl is.
+5. From a rim or the plate the hand first goes straight up, then sideways.
 """
 
 from __future__ import annotations
@@ -55,7 +56,12 @@ class AimedHost(So101Host):
                 self.low = True
                 out.notes.append(f"the hand was put over the bowl's rim, on its {side} side")
                 return out
-        return self._by_way_of(aim, aim[2], **plain)
+        out = self._by_way_of(aim, aim[2], **plain)
+        others = [o for o in self.objects if o.shape.words == "bowl" and plate and off(o, plate) > plate.shape.rim_radius]
+        if not self.holding and others and off(aim, plate) < plate.shape.rim_radius and aim[2] < self._top(plate) + LOW_M:
+            o = others[0]
+            out.notes.append(f"the hand is empty, over the plate; the bowl was seen at ({o.x:.3f}, {o.y:.3f}), its top at {self._top(o):.3f}")
+        return out
 
     def _gripper(self, opening):
         plate = self._plate()
