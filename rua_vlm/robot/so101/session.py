@@ -2,7 +2,8 @@
 
 Prompt, tools and pictures are those of training (gripper_only.py stands in for the fixed camera and the
 depth). Nothing on a real table reports success, so the arm looks: after something was carried and let
-go, a bowl standing where the plate is ends the attempt as solved.
+go, a bowl standing where the plate is ends the attempt as solved. So does a bowl that was let go over the plate
+when nothing like a dish is then seen elsewhere: in a plate of its own colour it can't be told from it.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import numpy as np
 from .. import harness  # noqa: F401  (puts rua_harness on the path)
 
 from rua_harness.benches import armhost  # isort: skip
-from rua_harness.benches.armhost import opening_of  # noqa: F401  # isort: skip
+from rua_harness.benches.armhost import opening_of  # isort: skip
 from rua_harness.benches.libero.session import LiberoSession  # isort: skip
 from rua_harness.kernel import host as kernel  # isort: skip
 from rua_harness.runtime import card  # isort: skip
@@ -36,6 +37,8 @@ log = logging.getLogger(__name__)
 
 ON_PLATE_M = 0.03  # between the middles of bowl and plate
 NEAR_M, FAR_M = 0.17, 0.31  # where the arm works well
+SURE = 0.4  # SAM 3's score for something that is a dish, standing or not
+AROUND_M = 0.02  # a hand this far outside a thing's rim still means it
 ELSEWHERE_M = 0.03  # an outline this far from where the thing stands is of something else
 UNLIKE = 1.15  # two sizes differing by this factor are told apart by their outlines
 SAME_OUTLINE = 0.8  # shared part of two outlines that are of one thing
@@ -67,6 +70,11 @@ def full_name(shape: Shape, instruction: str) -> str:
     return found[1] if found else shape.words
 
 
+def off(point, thing: Placed) -> float:
+    """How far (m) from the thing's middle, along the table."""
+    return math.hypot(point[0] - thing.x, point[1] - thing.y)
+
+
 class So101Host(GripperOnlyHost):
     """From the height this arm can look from, a bowl's outline fits a plate's rim and the other way round (the
     bowl is smaller but nearer), so the size alone doesn't tell which is which, as it does in LIBERO."""
@@ -78,11 +86,28 @@ class So101Host(GripperOnlyHost):
         self.shapes = session.shapes
         self.plate: Placed | None = None  # where it was last seen: the bowl will hide it
         self.carried = False
+        self.held: tuple[np.ndarray, tuple] | None = None  # the hand from the middle of the bowl's foot, its angles
+        self.dishes: list[np.ndarray] = []  # where the last look saw anything like a bowl or plate, of whatever size
+        self.put: np.ndarray | None = None  # where a bowl was last let go
         super().__init__(session, opened, **kwargs)
 
     def _slipped(self, moved: bool = True) -> list[str]:
         self.carried |= bool(self.holding and moved)
         return super()._slipped(moved)
+
+    def _gripper(self, opening):
+        at = self._tcp()[:3, 3]
+        if self.holding and self.held and opening_of(opening) > 0.05:
+            self.put = at[:2] - self.held[0][:2]
+        out = super()._gripper(opening)
+        self.held = None
+        if out.holding:
+            self.put, at = None, self._tcp()[:3, 3]
+            near = [o for o in self.objects if o.shape.words == "bowl" and off(at, o) < o.shape.rim_radius + AROUND_M]
+            if near:
+                bowl = min(near, key=lambda o: off(at, o))
+                self.held = at - [bowl.x, bowl.y, self.table_z], self.asked
+        return out
 
     def _known(self, found: list, view: DepthView, shape: Shape) -> tuple[list, list[Placed]]:
         """Without those that another shape fits better, where the two look different in size from here: a big
@@ -102,11 +127,14 @@ class So101Host(GripperOnlyHost):
     def _place(self, view: DepthView) -> list[Placed]:
         if self.scene is None:
             return []
-        seen = []
+        seen, self.dishes = [], []
         for shape in self.shapes:
             name = full_name(shape, self.session.instructed)
             for words in dict.fromkeys((name, shape.words)):
-                outlines, placed = self._known(self._sam(view, text=words, min_score=MIN_SCORE), view, shape)
+                found = self._sam(view, text=words, min_score=MIN_SCORE)
+                middles = [np.argwhere(o.mask).mean(axis=0)[::-1] for o in found if o.score >= SURE]
+                self.dishes += [view.camera.on_plane(m[None], self.table_z)[0, :2] for m in middles]
+                outlines, placed = self._known(found, view, shape)
                 best = max((o.score for o in outlines), default=0.0)
                 # found by its full name counts for more than any score by the bare word
                 seen += [(o.score + (words != shape.words), o.mask, p) for o, p in zip(outlines, placed) if o.score >= best / 2]
@@ -170,15 +198,21 @@ class So101Host(GripperOnlyHost):
         self.log({"kind": "look_again", "done": done, "objects": [(o.shape.words, round(o.x, 4), round(o.y, 4)) for o in self.objects]})
         for item in self.objects:
             log.info("%s", self.session.place_words(item))
-        if done:
-            self.session.call("done")
+        self._call("done" if done else "back")  # done, it doesn't go near the bowl again
 
     def _bowl_on_plate(self) -> bool:
         if not self.carried or self.plate is None:
             return False
         # the plate may have been pushed away: where it is seen now counts, and only if it isn't, where it was
         plates = [o for o in self.objects if o.shape.words == "plate"] or [self.plate]
-        return any(math.hypot(o.x - p.x, o.y - p.y) < ON_PLATE_M for p in plates for o in self.objects if o.shape.words == "bowl")
+        bowls = [o for o in self.objects if o.shape.words == "bowl"]
+        near = self.session.on_plate
+        if not bowls:
+            # of the plate's colour, it isn't told from the plate: then it counts that it was let go there, and that there
+            # is something, and nothing anywhere else
+            return self.put is not None and any(
+                off(self.put, p) < near and self.dishes and all(off(d, p) < p.shape.rim_radius for d in self.dishes) for p in plates)
+        return any(math.hypot(o.x - p.x, o.y - p.y) < near for p in plates for o in bowls)
 
 
 class So101Session(LiberoSession):
@@ -191,6 +225,7 @@ class So101Session(LiberoSession):
             from .aim import AimedHost
 
             self.host_class = AimedHost
+        self.on_plate = ON_PLATE_M * server.scale[0]
         self.shapes = [replace(s, rim_radius=k * s.rim_radius, base_radius=k * s.base_radius, height=up * s.height, floor=up * s.floor)
                        for k, up in [server.scale[1:]] for s in shapes(cfg)]
 
