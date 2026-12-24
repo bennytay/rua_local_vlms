@@ -19,12 +19,14 @@ from .calibrate import Calibration, Collector, _least_squares, _pose, _vector
 from .camera import SIZE, Eye, Lens
 
 MIN_SHOTS, SHOTS = 12, 16
+TURNED, TIPPED = math.radians(60), math.radians(20)  # the least by which the poses must differ
 SIZE_OFF = (0.5, 1.7)  # an outline whose size, by the maker's figures, is this far from the plate's is no plate
 ROUND_M = 0.015  # and nor is one this far from round
 ANGLE = math.radians(0.35)  # the joints' slack moves whole pictures by about this
 STRAY_M = 0.004  # pixels farther than this from the rim count less: a finger, a shine
 TOUCH_M = 0.0015
 RULER_M = 0.0007
+WALL_SEEN = 0.05  # slope of a ray against the wall from which on it may be the wall that is seen, not the rim
 LENS_OFF = np.array([250, 250, 40, 40, 0.03, 0.02])  # how far a lens is from the usual one's: focus, middle, bends; for 1920 across
 MOUNT_OFF = np.array([*[math.radians(5)] * 3, *[0.006] * 3])
 ZERO_OFF = math.radians(4)
@@ -62,9 +64,22 @@ def _circle(points: np.ndarray) -> tuple[np.ndarray, float, float]:
     return np.array([x, y]), radius, float(np.median(np.abs(away - radius)))
 
 
-def middle_of(pixels: np.ndarray, eye: Eye, hand: np.ndarray, height: float) -> np.ndarray:
-    """Where (x, y) a plate stands whose rim is at `height` and seen in these pixels."""
-    return _circle(_on_rim(pixels, eye, hand, height)[0])[0]
+def middle_of(pixels: np.ndarray, eye: Eye, hand: np.ndarray, rim: float, height: float) -> np.ndarray:
+    """Where (x, y) a plate stands whose rim, of this radius, is at `height` and seen in these pixels. A part of
+    the rim is enough, as its radius is known; a handle or a finger counts little."""
+    points = _on_rim(pixels, eye, hand, height)[0]
+    middle = (points.min(axis=0) + points.max(axis=0)) / 2
+    for _ in range(50):
+        away = points - middle
+        distance = np.linalg.norm(away, axis=1).clip(1e-6)
+        off = distance - rim
+        weight = 1 / np.maximum(1.0, np.abs(off) / 0.002)
+        weight = weight * np.where(_wall_hidden(points, middle, eye.pose(hand)[:3, 3], height), 1.0, 0.1)
+        step = np.linalg.lstsq(away / distance[:, None] * weight[:, None], off * weight, rcond=None)[0]
+        middle = middle + step
+        if np.linalg.norm(step) < 1e-5:
+            break
+    return middle
 
 
 def _clear_of_hand(pixels: np.ndarray, eye: Eye, jaw: float, grow: float) -> np.ndarray:
@@ -77,6 +92,14 @@ def _clear_of_hand(pixels: np.ndarray, eye: Eye, jaw: float, grow: float) -> np.
     away = cv2.distanceTransform(1 - shadow, cv2.DIST_L2, 5)
     at = np.rint(pixels).astype(int)
     return away[at[:, 1], at[:, 0]] > grow
+
+
+def _wall_hidden(points: np.ndarray, middle: np.ndarray, camera: np.ndarray, height: float) -> np.ndarray:
+    """Where the outline is the rim for sure. On the side toward the camera the plate's wall shows below its rim,
+    and the outline is that of the wall."""
+    ray, out = points - camera[:2], points - middle
+    toward = -(ray * out).sum(axis=1) / np.maximum(np.linalg.norm(out, axis=1), 1e-9)
+    return toward / (camera[2] - height) < WALL_SEEN
 
 
 def find_plate(masks: list[np.ndarray], joints: np.ndarray, jaw: float, rim: float, height: float,
@@ -113,7 +136,7 @@ def _parts(x: np.ndarray, size) -> tuple[Eye, np.ndarray]:
     return Eye(lens, _pose(x[:6])), np.array([0.0, *x[9:12], 0.0])
 
 
-def _fit(shots: list[Outline], touches: list[tuple[np.ndarray, float]], rim: float, height: float, size) -> np.ndarray:
+def _fit(shots: list[Outline], touches: list[tuple[np.ndarray, float]], rim: float, height: float, size, start: np.ndarray | None = None) -> np.ndarray:
     mount = _vector(Eye.nominal(size).in_hand)
 
     def residuals(x):
@@ -128,13 +151,15 @@ def _fit(shots: list[Outline], touches: list[tuple[np.ndarray, float]], rim: flo
         out += [(x[:6] - mount) / MOUNT_OFF, x[9:12] / ZERO_OFF, x[12:18], [x[18] / RULER_M]]
         return np.nan_to_num(np.concatenate(out), nan=50.0)
 
+    if start is not None:
+        return _least_squares(residuals, start, sure=len(touches) + 16)
     table = float(np.mean([lowest(q, jaw) for q, jaw in touches])) if touches else 0.0
     best, least = None, math.inf
     for focus in FOCUS:
         x = np.concatenate([mount, [0, 0], [table], np.zeros(10)])
         x[12] = focus * 1232 / LENS_OFF[0]
         eye, _ = _parts(x, size)
-        x[6:8] = np.median([middle_of(s.pixels, eye, model.hand(s.joints), table + height) for s in shots], axis=0)
+        x[6:8] = np.median([middle_of(s.pixels, eye, model.hand(s.joints), rim, table + height) for s in shots], axis=0)
         x = _least_squares(residuals, x, sure=len(touches) + 16)  # or it would move the camera half a metre away
         off = residuals(x)
         cost = float(off @ off)
@@ -143,10 +168,10 @@ def _fit(shots: list[Outline], touches: list[tuple[np.ndarray, float]], rim: flo
     return best
 
 
-def _middles(shots: list[Outline], x: np.ndarray, height: float, size) -> np.ndarray:
+def _middles(shots: list[Outline], x: np.ndarray, rim: float, height: float, size) -> np.ndarray:
     """How far (m) from its fitted place each picture puts the plate."""
     eye, zero = _parts(x, size)
-    return np.array([np.linalg.norm(middle_of(s.pixels, eye, model.hand(s.joints + zero), x[8] + height) - x[6:8])
+    return np.array([np.linalg.norm(middle_of(s.pixels, eye, model.hand(s.joints + zero), rim, x[8] + height) - x[6:8])
                      for s in shots])
 
 
@@ -166,20 +191,22 @@ def calibrate_on_plate(shots: list[Outline], touches: list[tuple[np.ndarray, flo
                 middle, radius, _ = _circle(points[off < np.inf])
                 away = np.abs(np.linalg.norm(points - middle, axis=1) - radius)
                 off = np.where(away < max(stray, np.median(away)), away, np.inf)
-            good = np.isfinite(off) & _clear_of_hand(s.pixels, eye, s.jaw, 15 * size[0] / 1920)
+            camera = eye.pose(model.hand(s.joints + zero))[:3, 3]
+            good = np.isfinite(off) & _wall_hidden(points, middle, camera, x[8] + height) & _clear_of_hand(s.pixels, eye, s.jaw, 15 * size[0] / 1920)
             if good.sum() >= 60:
                 cleaned.append(Outline(s.joints, s.jaw, s.pixels[good]))
         if len(cleaned) < MIN_SHOTS:
             raise ValueError("the plate's outline isn't round in most pictures: is it the one in configs/so101.yaml, and alone?")
         x = _fit(cleaned, touches, rim, height, size)
-    trial = _fit([s for i, s in enumerate(cleaned) if i % 4 != 3], touches, rim, height, size)
-    misses = 1000 * _middles([s for i, s in enumerate(cleaned) if i % 4 == 3], trial, height, size)
+    # each picture in turn left out of the fit, and the plate placed by it
+    misses = 1000 * np.array([_middles([s], _fit([o for o in cleaned if o is not s], touches, rim, height, size, x), rim, height, size)[0]
+                              for s in cleaned])
     eye, zero = _parts(x, size)
     off = max((abs(lowest(q + zero, jaw) - x[8]) for q, jaw in touches), default=0.0)
     if off > TOUCH_OFF_M:
         raise ValueError(f"the fingertips' touches and the plate disagree about the table by {1000 * off:.0f} mm: check the "
                          "plate's size in configs/so101.yaml, and touch the table itself")
-    return Calibration(eye, zero, float(x[8]), float(np.median(misses)), float(np.max(misses)))
+    return Calibration(eye, zero, float(x[8]), float(np.median(misses)), float(np.percentile(misses, 95)))
 
 
 class PlateCollector(Collector):
@@ -190,8 +217,20 @@ class PlateCollector(Collector):
     def __init__(self, servos, camera, segment, rim: float, height: float, size=SIZE, say=print):
         """`height`: of the rim above the arm's base."""
         super().__init__(servos, camera, 0.0, say)
+        self.asked = ""
         self.segment, self.rim, self.height, self.size = segment, rim, height, size
 
     def find(self, raw: np.ndarray, joints: np.ndarray, jaw: float) -> Outline | None:
         at = find_plate(self.segment(raw), joints, jaw, self.rim, self.height, size=self.size)
         return None if at is None else Outline(joints, jaw, at)
+
+    def varied(self) -> bool:
+        """With the hand always turned or tipped alike, the fit can't tell the camera's angle from the joints' zeros."""
+        turned, tipped = (np.ptp([f(s.joints) for s in self.shots]) for f in (lambda q: q[4], lambda q: q[1:4].sum()))
+        for enough, how in ((turned > TURNED, "with the wrist turned, a quarter turn one way or the other"),
+                            (tipped > TIPPED, "with the hand tipped forward or back")):
+            if not enough:
+                self.say(f"One more, {how}.") if self.asked != how else None
+                self.asked = how
+                return False
+        return True

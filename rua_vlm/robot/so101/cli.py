@@ -148,7 +148,7 @@ def run_calibration(cfg: So101Config, sam3_url: str, sheet_mm: float | None = No
               f"it says so. Then move somewhere else: higher, lower, left, right, tipped, and with the wrist turned every "
               f"way. {shots} pictures. Ctrl-C ends early once there are {least}.")
         try:
-            while len(collector.shots) < shots:
+            while len(collector.shots) < shots or not collector.varied():
                 collector.poll()
                 time.sleep(0.02)
         except KeyboardInterrupt:
@@ -210,7 +210,7 @@ def rim_places(cal: Calibration, cfg: So101Config, segment):
         pixels = on_plate.find_plate(segment(raw), joints[:5], joints[5], cfg.plate_rim, high, cal.eye)
         if pixels is None:
             return []
-        middle = on_plate.middle_of(pixels, cal.eye, hand, high)
+        middle = on_plate.middle_of(pixels, cal.eye, hand, cfg.plate_rim, high)
         return [np.array([*(middle + cfg.plate_rim * np.array(way)), high]) 
                 for way in ((0, 1), (0, -1), (-1, 0), (-0.7, 0.7), (-0.7, -0.7))]
 
@@ -223,9 +223,10 @@ def point_at(arm: Arm, camera, cal: Calibration, cfg: So101Config, find, *, ask:
 
     server = So101Server(arm, camera, cal, _area(cfg, cal.table_z), model_table_z=cal.table_z)
     pointed = []
+    look, _ = best_look(cal.eye, Area((0.24 - cfg.plate_rim, 0.24 + cfg.plate_rim), (-cfg.plate_rim, cfg.plate_rim), cal.table_z))
     with moving(arm, ask=ask):
         server.op_open("", 0)
-        arm.follow(arm.swing(np.append(cal.look, 0.0)))
+        arm.follow(arm.swing(np.append(look, 0.0)))
         arm.servos.sleep(0.5)
         joints, raw = arm.joints(), camera.read()
         picture = Path(cfg.calibration).parent / "look.jpg"
@@ -329,7 +330,7 @@ def play_simulated(cfg: StudyConfig, model_spec: str, instruction: str, attempts
               for item, shape in zip((sim.RED_BOWL if "red" in instruction else sim.BOWL, sim.PLATE), shapes(so101))]
     generator, solved = make_generator(model_spec), 0
     if so101.bowl_rim + so101.plate_rim > 0.145:  # too wide to stand anywhere else
-        layouts = itertools.repeat(((0.24, -0.10), (0.24, 0.10)))
+        layouts = itertools.repeat(((0.22, -0.13), (0.22, 0.12)))
     else:
         layouts = itertools.chain([((0.25, -0.09), (0.23, 0.08))], random_layouts(0))
     for k, (bowl, plate) in enumerate(itertools.islice(layouts, attempts)):
