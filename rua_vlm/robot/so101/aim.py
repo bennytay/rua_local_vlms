@@ -50,9 +50,13 @@ class AimedHost(So101Host):
             self._look_again()  # the last grip may have pushed it
         bowl = None if self.holding or not opens else self._bowl_at(aim)
         if bowl:
-            at, side = self._rim(bowl, plate)
-            if at is not None:
-                out = self._by_way_of(at, max(self._tcp()[2, 3], self._top(bowl) + OVER_M), pitch=90, yaw=0, roll=0, grip=grip, speed=speed)
+            self._call("usual_way", on=True)  # or, far to one side, the hand would have to turn half round to let go
+            try:
+                at, side = self._rim(bowl, plate)
+                out = None if at is None else self._by_way_of(at, max(self._tcp()[2, 3], self._top(bowl) + OVER_M), pitch=90, yaw=0, roll=0, grip=grip, speed=speed)
+            finally:
+                self._call("usual_way", on=False)
+            if out:
                 self.low = True
                 out.notes.append(f"the hand was put over the bowl's rim, on its {side} side")
                 return out

@@ -16,6 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 
 from .. import harness  # noqa: F401  (puts rua_harness on the path)
@@ -29,7 +30,7 @@ from rua_harness.vision.cameras import Camera  # isort: skip
 from rua_harness.vision.rgbd import DepthView  # isort: skip
 
 from ...config import PlayConfig, So101Config  # isort: skip
-from ..gripper_only import LIBERO_SHAPES, LIBERO_TABLE_Z, MIN_SCORE, GripperOnlyHost, Placed, Shape, fit_rim, map_depth  # isort: skip
+from ..gripper_only import LIBERO_SHAPES, LIBERO_TABLE_Z, MAX_MISFIT_M, MIN_PIXELS, MIN_SCORE, GripperOnlyHost, Placed, Shape, fit_rim, map_depth  # isort: skip
 from . import arm as arm_module  # isort: skip
 from .server import So101Server  # isort: skip
 
@@ -42,6 +43,8 @@ AROUND_M = 0.02  # a hand this far outside a thing's rim still means it
 ELSEWHERE_M = 0.03  # an outline this far from where the thing stands is of something else
 UNLIKE = 1.15  # two sizes differing by this factor are told apart by their outlines
 SAME_OUTLINE = 0.8  # shared part of two outlines that are of one thing
+FILLS = 0.35  # an outline has at least this share of the dish it is taken for: a bowl may stand in a plate
+NAMED_M = 0.003  # SAM 3 being sure of the name makes up for this much misfit
 FLAT = LIBERO_SHAPES[1].height
 WALL_M = 0.006
 GIVE_UP_AFTER = 8  # failed scripts in a row: the 2B then repeats itself until its turns are used up
@@ -70,6 +73,10 @@ def full_name(shape: Shape, instruction: str) -> str:
     return found[1] if found else shape.words
 
 
+def same(a: np.ndarray, b: np.ndarray) -> bool:
+    return bool((a & b).sum() > SAME_OUTLINE * (a | b).sum())
+
+
 def off(point, thing: Placed) -> float:
     """How far (m) from the thing's middle, along the table."""
     x, y = (point.x, point.y) if isinstance(point, Placed) else point[:2]
@@ -89,6 +96,8 @@ class So101Host(GripperOnlyHost):
         self.carried = False
         self.held: tuple[np.ndarray, tuple] | None = None  # the hand from the middle of the bowl's foot, its angles
         self.dishes: list[np.ndarray] = []  # where the last look saw anything like a bowl or plate, of whatever size
+        self.named: list[tuple[np.ndarray, Placed]] = []  # the outlines the last look placed them by
+        self.watched: list = []  # the dishes' rims when the look was last aimed
         self.put: np.ndarray | None = None  # where a bowl was last let go
         super().__init__(session, opened, **kwargs)
 
@@ -110,42 +119,74 @@ class So101Host(GripperOnlyHost):
                 self.held = at - [bowl.x, bowl.y, self.table_z], self.asked
         return out
 
-    def _known(self, found: list, view: DepthView, shape: Shape) -> tuple[list, list[Placed]]:
-        """Without those that another shape fits better, where the two look different in size from here: a big
-        plate's outline can just pass for a smaller bowl's."""
-        def misfit(outline, shape) -> float:
-            fit = fit_rim(outline.mask, view.camera, shape, self.table_z, view.robot, self.steep)
-            return fit[1] if fit else math.inf
+    def _fit(self, outline, view: DepthView, shape: Shape) -> tuple[Placed, float]:
+        """Where it stands if it is this, and how badly (m) that fits. A handle's few edge pixels lie on any circle, so
+        an outline must also fill a good part of what such a dish there would."""
+        fit = fit_rim(outline.mask, view.camera, shape, self.table_z, view.robot, self.steep) if outline.area >= MIN_PIXELS else None
+        if fit is None or fit[1] > MAX_MISFIT_M:
+            return Placed(shape, 0.0, 0.0), math.inf
+        turn = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+        rings = [np.column_stack([fit[0].x + r * np.cos(turn), fit[0].y + r * np.sin(turn), np.full(48, self.table_z + z)])
+                 for r, z in ((shape.rim_radius, shape.height), (shape.base_radius, 0.0))]
+        hull = cv2.convexHull(np.concatenate([view.camera.project(r)[0] for r in rings]).astype(np.float32))
+        whole = np.zeros(outline.mask.shape, np.uint8)
+        cv2.fillConvexPoly(whole, np.rint(hull).astype(np.int32), 1)
+        whole = whole.astype(bool) & ~view.robot
+        # at the picture's edge most of it may be hidden: with less than a third to see, a piece isn't taken for the thing
+        enough = FILLS * max(whole.sum(), cv2.contourArea(hull) / 3)
+        return fit[0], fit[1] if (whole & outline.mask).sum() > enough else math.inf
 
+    def _known(self, found: list, view: DepthView, shape: Shape) -> tuple[list, list[Placed]]:
+        """Those of this shape. One that the last look placed keeps its name; else, where the two shapes look different
+        in size from here, without those that the other fits better: a big plate's outline can pass for a bowl's."""
         def looks(shape) -> float:
             high = view.camera.position[2] - self.table_z
             return shape.rim_radius * high / max(high - shape.height, 0.01)
 
         others = [o for o in self.shapes if max(looks(o), looks(shape)) > UNLIKE * min(looks(o), looks(shape))]
-        kept = [(o, p) for o, p in zip(*super()._known(found, view, shape)) if all(misfit(o, shape) <= misfit(o, other) for other in others)]
+        kept = []
+        for outline in found:
+            placed, misfit = self._fit(outline, view, shape)
+            name = next((p.shape.words for m, p in self.named if view.cam == "agentview" and same(m, outline.mask)), None)
+            if misfit < math.inf and (name == shape.words if name else all(misfit <= self._fit(outline, view, o)[1] for o in others)):
+                kept.append((outline, placed))
         return [o for o, _ in kept], [p for _, p in kept]
 
     def _place(self, view: DepthView) -> list[Placed]:
+        """The dishes in the picture. Two that look alike are named together: cut off by the picture's edge, or with its
+        handle in the outline, a bowl can fit a plate's rim as well as its own, but then the plate doesn't fit a bowl's."""
         if self.scene is None:
             return []
-        seen, self.dishes = [], []
+        self.named, self.dishes = [], []
+        outlines, scores = [], []  # each thing once, with its score by either shape's name
         for shape in self.shapes:
             name = full_name(shape, self.session.instructed)
             for words in dict.fromkeys((name, shape.words)):
-                found = self._sam(view, text=words, min_score=MIN_SCORE)
-                middles = [np.argwhere(o.mask).mean(axis=0)[::-1] for o in found if o.score >= SURE]
-                self.dishes += [view.camera.on_plane(m[None], self.table_z)[0, :2] for m in middles]
-                outlines, placed = self._known(found, view, shape)
-                best = max((o.score for o in outlines), default=0.0)
-                # found by its full name counts for more than any score by the bare word
-                seen += [(o.score + (words != shape.words), o.mask, p) for o, p in zip(outlines, placed) if o.score >= best / 2]
-                if outlines:
-                    break
-        kept: list[tuple[np.ndarray, Placed]] = []
-        for _, mask, placed in sorted(seen, key=lambda s: -s[0]):  # one outline is one thing: the likelier
-            if not any((mask & m).sum() > SAME_OUTLINE * (mask | m).sum() for m, _ in kept):
-                kept.append((mask, placed))
-        return [placed for _, placed in kept]
+                for o in self._sam(view, text=words, min_score=MIN_SCORE):
+                    at = next((i for i, other in enumerate(outlines) if same(o.mask, other.mask)), len(outlines))
+                    if at == len(outlines):
+                        outlines.append(o)
+                        scores.append(dict.fromkeys((s.words for s in self.shapes), 0.0))
+                    # found by its full name counts for more than by the bare word
+                    scores[at][shape.words] = max(scores[at][shape.words], o.score if words == name else o.score / 2)
+        costs = []  # (cost, outline, where it stands)
+        for i, o in enumerate(outlines):
+            if o.score >= SURE:
+                middle = np.argwhere(o.mask).mean(axis=0)[::-1]
+                self.dishes.append(view.camera.on_plane(middle[None], self.table_z)[0, :2])
+            for shape in self.shapes:
+                placed, misfit = self._fit(o, view, shape)
+                if misfit < math.inf:
+                    costs.append((misfit - NAMED_M * scores[i][shape.words], i, placed))
+        costs.sort(key=lambda c: c[0])
+        bowls, plates = ([c for c in costs if c[2].shape is shape] for shape in self.shapes)
+        pairs = [(a, b) for a in bowls for b in plates if a[1] != b[1]]
+        kept = list(min(pairs, key=lambda p: p[0][0] + p[1][0])) if pairs else costs[:1]
+        for c in costs:  # and whatever else there is, by what it fits best
+            if all(c[1] != k[1] and off(c[2], k[2]) > ELSEWHERE_M for k in kept):
+                kept.append(c)
+        self.named = [(outlines[i].mask, placed) for _, i, placed in kept]
+        return [placed for _, placed in self.named]
 
     def _segment(self, view: DepthView, **prompt) -> list:
         """Without outlines of the other thing, above all not of the bowl in the hand when the plate behind it is
@@ -172,7 +213,8 @@ class So101Host(GripperOnlyHost):
         return min((math.hypot(placed[0].x - o.x, placed[0].y - o.y) for o in self.objects if o.shape.words == shape.words),
                    default=math.inf) if placed else None
 
-    def _look_again(self) -> None:
+    def _see_table(self) -> DepthView:
+        """A picture from above, and the dishes placed by it. The arm stays up there until "back"."""
         obs = self._call("look")["obs"]
         c = obs["cameras"]["agentview"]
         camera = Camera("agentview", float(c["focal"]), np.asarray(c["pose"], float), int(c["width"]), int(c["height"]),
@@ -181,6 +223,16 @@ class So101Host(GripperOnlyHost):
         view = DepthView("agentview", image, np.zeros(image.shape[:2], np.float32), camera, obs["robot"]["agentview"],
                          step=int(obs["step"]))
         self.objects = self._place(view)
+        return view
+
+    def _look_again(self) -> None:
+        view = self._see_table()
+        rims = [(o.x, o.y, self.table_z + o.shape.height, o.shape.rim_radius) for o in self.objects]
+        new = len(rims) != len(self.watched) or any(math.dist(a[:2], b[:2]) > ELSEWHERE_M for a, b in zip(rims, self.watched))
+        if new and self._call("watch", dishes=rims)["moved"]:
+            view = self._see_table()
+            self.log({"kind": "look_aimed", "at": rims})
+        self.watched = rims if new else self.watched
         if self.carried and self.plate and not any(o.shape.words == "plate" for o in self.objects) and any(
                 math.hypot(o.x - self.plate.x, o.y - self.plate.y) < o.shape.rim_radius + self.plate.shape.rim_radius
                 for o in self.objects):
@@ -188,7 +240,7 @@ class So101Host(GripperOnlyHost):
             self.objects.append(self.plate)
         # a plate flatter than LIBERO's would measure as a stain on the table, with a warning: draw it as high as that one
         self.objects = [replace(o, shape=replace(o.shape, height=max(o.shape.height, FLAT))) for o in self.objects]
-        view.depth = map_depth(camera, self.table_z, self.objects)
+        view.depth = map_depth(view.camera, self.table_z, self.objects)
         self.kept, self.moved = view, False
         self.looks += 1
         self._views = None
@@ -199,7 +251,18 @@ class So101Host(GripperOnlyHost):
         self.log({"kind": "look_again", "done": done, "objects": [(o.shape.words, round(o.x, 4), round(o.y, 4)) for o in self.objects]})
         for item in self.objects:
             log.info("%s", self.session.place_words(item))
-        self._call("done" if done else "back")  # done, it doesn't go near the bowl again
+        if done or self._maybe_on_plate():
+            self._call("done", sure=done)  # it doesn't go near the bowl again
+        else:
+            self._call("back")
+
+    def _maybe_on_plate(self) -> bool:
+        """Let go over the plate's middle and still seen about there: whoever watches can tell if it stands in it.
+        Going on would only disturb it: a good real take measured 3.4 cm off and the model took hold of the bowl again."""
+        plates = [o for o in self.objects if o.shape.words == "plate"] or [self.plate]
+        return self.put is not None and any(
+            p and off(self.put, p) < self.session.on_plate and any(o.shape.words == "bowl" and off(o, p) < 1.5 * self.session.on_plate for o in self.objects)
+            for p in plates)
 
     def _bowl_on_plate(self) -> bool:
         if not self.carried or self.plate is None:

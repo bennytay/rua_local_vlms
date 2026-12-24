@@ -35,6 +35,7 @@ LAID_M = 0.03  # near enough to where it lay to switch off
 JAW_BEHIND = math.radians(7)  # the jaw stopped on something
 HOLDS = 0.0004  # jaws told to close that stay this much (m, 4 of the servo's ticks) farther apart than when empty hold something
 TUG_M, FELT = 0.025, 0.0002  # see `tug`; 2 of the servo's ticks
+USUAL_ROLL = math.radians(90)
 SQUEEZE = math.radians(12)  # how far past the touch the jaw's goal is set, which is what grips
 HOT, LOW_VOLTS = 65.0, 4.5  # deg C; the arm's supply is 5 to 7.4 V, or 12 V
 
@@ -73,6 +74,7 @@ class Arm:
         self.rest = self.joints()  # where it lay when we connected, and is put back
         self.goal = self.rest.copy()  # five joints and the jaw
         self.gripping = False
+        self.usual_way = False  # the empty hand is to turn as it is at the start, from where it can carry to either side
         self.closed = model.gap_of(model.jaw_of(0.0))  # the gap the empty jaws read when closed
 
     # --- reading -----------------------------------------------------------------------------------
@@ -124,9 +126,16 @@ class Arm:
         """Joints for a tool pose, or why there are none. The table counts as out of reach."""
         if pose[2, 3] < self.limits.table_z + model.TIP_BELOW + TIP_CLEAR - 1e-6:
             return model.Reach(None, why="that is below the table's surface")
-        return model.inverse(pose, self.gap() if gap is None else gap, now=self.goal[:5],
-                             max_lean=self.limits.max_lean, camera_in_hand=self.camera_in_hand,
-                             camera_side=math.copysign(1.0, self.camera_in_hand[1]))
+        now = self.goal[:5].copy()
+        if self.usual_way and not self.gripping:
+            now[4] = USUAL_ROLL
+        found = model.inverse(pose, self.gap() if gap is None else gap, now=now,
+                              max_lean=self.limits.max_lean, camera_in_hand=self.camera_in_hand,
+                              camera_side=math.copysign(1.0, self.camera_in_hand[1]))
+        if self.gripping and found.ok and abs(found.q[4] - now[4]) > math.radians(100):
+            # empty jaws are alike either way round, but a bowl held by its rim would swing to the hand's other side
+            return model.Reach(None, why="the wrist can't turn that far with something in the hand")
+        return found
 
     def line(self, pose: np.ndarray, gap: float | None = None) -> np.ndarray:
         """The joints (N, 6) along a straight line of the grasp point to `pose`, or OutOfReach."""

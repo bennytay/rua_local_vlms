@@ -285,6 +285,8 @@ def play_once(cfg: StudyConfig, servos, camera, generator, instruction: str, *, 
         episode = play(server, gateway, cfg.play, so101, instruction, folder)
         print(json.dumps({"solved": episode.success, "end": episode.meta["end"], "turns": len(episode.turns),
                           "steps": episode.meta["steps"], "seconds": episode.meta["seconds"], "records": str(folder)}), flush=True)
+        if server.stopped and not server.success:
+            print("Stopped: the bowl was let go over the plate but looks more than 3 cm off its middle. See for yourself if it stands in it.")
         server.leave()
     return episode
 

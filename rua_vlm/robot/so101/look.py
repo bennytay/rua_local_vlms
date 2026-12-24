@@ -49,6 +49,14 @@ def shows(eye: Eye, q: np.ndarray, area: Area, jaw: float = 0.0) -> float:
     return float(clear[at[:, 1], at[:, 0]].sum()) / len(inside)
 
 
+def rims_seen(view: View, rims: list[np.ndarray]) -> float:
+    """The share of these points (N, 3) that is within the camera's picture; the hand may hide them."""
+    at = np.rint(view.pixels(np.concatenate(rims)))
+    inside = np.isfinite(at).all(axis=1) & (at >= 0).all(axis=1) & (at < view.seen.shape[0]).all(axis=1)
+    at = at[inside].astype(int)
+    return float(view.seen[at[:, 1], at[:, 0]].sum()) / len(inside)
+
+
 def _rough(eye: Eye, q: np.ndarray, points: np.ndarray) -> float:
     """`shows` without drawing: rays to the points, and the hand as the cone between them and the fingers."""
     pose = eye.pose(model.hand(q))

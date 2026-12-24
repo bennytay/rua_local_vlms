@@ -24,7 +24,7 @@ from . import model
 from .arm import FELT, HOLDS, Arm, OutOfReach
 from .calibrate import Calibration
 from .camera import CV_TO_GL, CameraError, View, covered, looking
-from .look import Area, picture
+from .look import Area, best_look, picture, rims_seen
 from .servos import ServoError
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,9 @@ class So101Server:
         self.like = rotation_of(90.0, 0.0, 0.0)  # which way round the hand was last asked to be
         self.table_colour = None
         self.came_from: list[np.ndarray] = []
+        self.watched = area  # what the look is aimed at
+        self.last_look: View | None = None
+        self.stopped = False  # it ends here, whether or not it succeeded
         self.steps, self.horizon, self.success = 0, 0, False
         self.seconds = 0.0  # the harness reads it; time in here is the arm's, not a simulator's
 
@@ -67,7 +70,7 @@ class So101Server:
 
     def status(self) -> dict:
         return {"step": self.steps, "horizon": self.horizon, "success": self.success,
-                "over": self.success or self.steps >= self.horizon}
+                "over": self.success or self.stopped or self.steps >= self.horizon}
 
     # --- frames ------------------------------------------------------------------------------------
 
@@ -102,7 +105,7 @@ class So101Server:
     # --- operations --------------------------------------------------------------------------------
 
     def op_open(self, instruction: str, horizon: int, spare: int = 0, **_) -> dict:
-        self.steps, self.horizon, self.success = 0, horizon + spare, False
+        self.steps, self.horizon, self.success, self.stopped = 0, horizon + spare, False, False
         if not self.arm.powered:
             self.arm.power_on()
         self._lift()
@@ -229,13 +232,17 @@ class So101Server:
         level = 1.0 - 2.0 * float(opening)
         return self._reply({"width": width, "level": level, "goal": level, "steps": GRIP_STEPS})
 
+    def op_usual_way(self, on: bool) -> dict:
+        self.arm.usual_way = on
+        return {}
+
     def op_wait(self, n) -> dict:
         self.arm.servos.sleep(int(n) * SIM_STEP_S)
         self.steps += int(n)
         return self._reply({"steps": int(n)})
 
-    def op_done(self) -> dict:
-        self.success = True
+    def op_done(self, sure: bool = True) -> dict:
+        self.success, self.stopped = sure, True
         return {}
 
     # --- pictures ----------------------------------------------------------------------------------
@@ -264,9 +271,10 @@ class So101Server:
 
     def op_look(self) -> dict:
         """Up to where the camera sees the whole work area, and a picture. Uses no steps. `op_back` ends it."""
-        self.came_from = [self.arm.goal.copy()]
-        self._lift()
-        self.came_from.insert(0, self.arm.goal.copy())
+        if not self.came_from:
+            self.came_from = [self.arm.goal.copy()]
+            self._lift()
+            self.came_from.insert(0, self.arm.goal.copy())
         try:
             self._must(self.arm.follow(self.arm.swing(np.append(self.look_joints, LOOK_JAW))))
             self.arm.servos.sleep(0.3)  # shaking
@@ -274,7 +282,28 @@ class So101Server:
             hand, raw = model.hand(joints[:5]), self.camera.read()
         except OutOfReach as exc:
             raise ServoError(f"the arm can't go and look: {exc}") from exc
-        return self._picture("agentview", picture(self.cal.eye, raw, hand, self.area, self.scale), hand, joints[5])
+        self.last_look = picture(self.cal.eye, raw, hand, self.watched, self.scale)
+        return self._picture("agentview", self.last_look, hand, joints[5])
+
+    def op_watch(self, dishes) -> dict:
+        """After a look: if the picture's edge cut off one of these dishes (the model's x, y, height of the rim and its
+        radius), the next looks are aimed at them. A dish cut off is placed less well: on the real arm 1.7 cm wrong."""
+        turn = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+        rims = [(np.column_stack([x + r * np.cos(turn), y + r * np.sin(turn), np.full(48, z)]) - self.shift) / self.scale
+                for x, y, z, r in dishes]
+        if not rims or rims_seen(self.last_look, rims) >= 0.98:
+            return {"moved": False}
+        low, high = np.concatenate(rims).min(axis=0) - 0.02, np.concatenate(rims).max(axis=0) + 0.02
+        if len(dishes) < 2:  # the other one may be anywhere
+            (x0, x1), (y0, y1) = self.area.x, self.area.y
+            low, high = np.minimum(low, (x0, y0, 0)), np.maximum(high, (x1, y1, 0))
+        area = Area((float(low[0]), float(high[0])), (float(low[1]), float(high[1])), self.area.z)
+        joints, _ = best_look(self.cal.eye, area)
+        hand, blank = model.hand(joints), np.zeros((self.cal.eye.lens.size[1], self.cal.eye.lens.size[0], 3), np.uint8)
+        if rims_seen(picture(self.cal.eye, blank, hand, area, self.scale), rims) < rims_seen(self.last_look, rims) + 0.02:
+            return {"moved": False}
+        self.watched, self.look_joints = area, joints
+        return {"moved": True}
 
     def op_back(self) -> dict:
         """To where the hand was before it went to look."""
@@ -283,6 +312,7 @@ class So101Server:
                 self._must(self.arm.follow(self.arm.swing(joints)))
         except OutOfReach as exc:
             raise ServoError(f"the arm can't go back from looking: {exc}") from exc
+        self.came_from = []
         return {"proprio": self.proprio()}
 
     def leave(self) -> None:
