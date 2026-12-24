@@ -77,8 +77,10 @@ def fit_rim(mask: np.ndarray, camera: Camera, shape: Shape, table_z: float, igno
     edge = mask & ~inner
     edge[[0, -1]] = False
     edge[:, [0, -1]] = False
-    near_robot = np.pad(ignore, 2)
-    near_robot = np.any([np.roll(near_robot, (dy, dx), (0, 1)) for dy in (-2, 0, 2) for dx in (-2, 0, 2)], axis=0)[2:-2, 2:-2]
+    # an outline that ends where the picture does can end some pixels early or late (`steep`: only the real camera's does)
+    by = 7 if steep else 2
+    near_robot = np.pad(ignore, by)
+    near_robot = np.any([np.roll(near_robot, (dy, dx), (0, 1)) for dy in (-by, 0, by) for dx in (-by, 0, by)], axis=0)[by:-by, by:-by]
     ys, xs = np.nonzero(edge & ~near_robot)
     if len(xs) < MIN_PIXELS // 2:
         return None
