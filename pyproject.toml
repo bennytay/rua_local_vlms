@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rua-vlm"
 version = "0.1.0"
-description = "We must go smaller, part 2: distil a 27B robot-use VLM into a 2B agent that runs on an M2 MacBook Air"
+description = "Distil a 27B robot-use VLM into a 2B agent that runs on an M2 MacBook Air"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
