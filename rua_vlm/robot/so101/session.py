@@ -11,6 +11,7 @@ import logging
 import math
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ from rua_harness.vision.cameras import Camera  # isort: skip
 from rua_harness.vision.rgbd import DepthView  # isort: skip
 
 from ...config import PlayConfig, So101Config  # isort: skip
-from ..gripper_only import LIBERO_TABLE_Z, MIN_SCORE, GripperOnlyHost, Placed, Shape, map_depth  # isort: skip
+from ..gripper_only import LIBERO_SHAPES, LIBERO_TABLE_Z, MIN_SCORE, GripperOnlyHost, Placed, Shape, map_depth  # isort: skip
 from . import arm as arm_module  # isort: skip
 from .server import So101Server  # isort: skip
 
@@ -36,12 +37,23 @@ ON_PLATE_M = 0.03  # between the middles of bowl and plate
 NEAR_M, FAR_M = 0.17, 0.31  # where the arm works well
 ELSEWHERE_M = 0.03  # an outline this far from where the thing stands is of something else
 SAME_OUTLINE = 0.8  # shared part of two outlines that are of one thing
+FLAT = LIBERO_SHAPES[1].height
+WALL_M = 0.006
 GIVE_UP_AFTER = 8  # failed scripts in a row: the 2B then repeats itself until its turns are used up
 
 
 def shapes(cfg: So101Config) -> tuple[Shape, Shape]:
-    return (Shape("bowl", cfg.bowl_rim, cfg.bowl_base, cfg.bowl_height),
-            Shape("plate", cfg.plate_rim, cfg.plate_base, cfg.plate_height))
+    # a wall needs some width to show in the depth picture
+    return (Shape("bowl", cfg.bowl_rim, min(cfg.bowl_base, cfg.bowl_rim - WALL_M), cfg.bowl_height),
+            Shape("plate", cfg.plate_rim, min(cfg.plate_base, cfg.plate_rim - WALL_M), cfg.plate_height))
+
+
+def scale(cfg: So101Config) -> float:
+    """The 2B tends to grasp 4 cm from a bowl's middle, whatever the bowl measures: right for the one it was
+    trained with, inside a wider one. So with a wide bowl everything it is told is shrunk until the bowl has that
+    size, and what it says is stretched again."""
+    known = LIBERO_SHAPES[0].rim_radius
+    return known / cfg.bowl_rim if cfg.bowl_rim > 1.15 * known else 1.0
 
 
 def full_name(shape: Shape, instruction: str) -> str:
@@ -54,6 +66,7 @@ class So101Host(GripperOnlyHost):
     """From the height this arm can look from, a bowl's outline fits a plate's rim and the other way round (the
     bowl is smaller but nearer), so the size alone doesn't tell which is which, as it does in LIBERO."""
 
+    steep = True
     table_z = LIBERO_TABLE_Z  # where the server puts the table for the model
 
     def __init__(self, session, opened, **kwargs):
@@ -91,7 +104,7 @@ class So101Host(GripperOnlyHost):
         found = super()._segment(view, **prompt)
         words = (prompt.get("text") or "").lower().split()
         for shape in self.shapes:
-            if shape.words not in words or not any(o.shape is shape for o in self.objects) or (self.holding and shape.words == "bowl"):
+            if shape.words not in words or not any(o.shape.words == shape.words for o in self.objects) or (self.holding and shape.words == "bowl"):
                 continue
 
             def right(outline, shape=shape) -> bool:
@@ -107,7 +120,7 @@ class So101Host(GripperOnlyHost):
     def _off(self, outline, view: DepthView, shape: Shape) -> float | None:
         """Taken for this shape, how far (m) the outline is from where such a thing stands. None if it doesn't fit."""
         placed = self._known([outline], view, shape)[1]
-        return min((math.hypot(placed[0].x - o.x, placed[0].y - o.y) for o in self.objects if o.shape is shape),
+        return min((math.hypot(placed[0].x - o.x, placed[0].y - o.y) for o in self.objects if o.shape.words == shape.words),
                    default=math.inf) if placed else None
 
     def _look_again(self) -> None:
@@ -124,6 +137,8 @@ class So101Host(GripperOnlyHost):
                 for o in self.objects):
             # under the bowl, off its middle: too little of its rim shows, and it would measure as a stain on the table
             self.objects.append(self.plate)
+        # a plate flatter than LIBERO's would measure as a stain on the table, with a warning: draw it as high as that one
+        self.objects = [replace(o, shape=replace(o.shape, height=max(o.shape.height, FLAT))) for o in self.objects]
         view.depth = map_depth(camera, self.table_z, self.objects)
         self.kept, self.moved = view, False
         self.looks += 1
@@ -151,7 +166,8 @@ class So101Session(LiberoSession):
     def __init__(self, server: So101Server, cfg: So101Config, instruction: str):
         super().__init__({"task_name": "libero_spatial_t0", "eval_seed": 0}, python=sys.executable, profile="libero")
         self._server, self.instructed, self.budget = server, instruction, cfg.step_limit
-        self.shapes = shapes(cfg)
+        self.shapes = [replace(s, rim_radius=k * s.rim_radius, base_radius=k * s.base_radius, height=k * s.height, floor=k * s.floor)
+                       for k in [server.scale] for s in shapes(cfg)]
 
     def start_server(self, log_path: Path) -> None:
         self.server = self._server
@@ -161,7 +177,7 @@ class So101Session(LiberoSession):
 
     def place_words(self, item: Placed) -> str:
         """Where something stands, for whoever set the table."""
-        x, y = np.array([item.x, item.y]) - self._server.shift[:2]
+        x, y = (np.array([item.x, item.y]) - self._server.shift[:2]) / self._server.scale
         away = math.hypot(x, y)
         far = "" if NEAR_M < away < FAR_M else f": keep it {100 * NEAR_M:.0f} to {100 * FAR_M:.0f} cm from the base"
         return (f"{item.shape.words}: {100 * x:.0f} cm in front of the base's middle, {100 * abs(y):.0f} cm to its "

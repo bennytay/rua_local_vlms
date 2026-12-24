@@ -21,13 +21,15 @@ import numpy as np
 
 from ...config import So101Config, StudyConfig
 from . import model
-from .arm import Arm, Limits
+from . import plate as on_plate
+from .arm import Arm, Limits, OutOfReach
 from .calibrate import MIN_SHOTS, SQUARE_MM, Calibration, Collector, calibrate, find_board, print_board
 from .look import Area, best_look
 from .servos import JointMap, Servos, find_calibration, find_port
 
 log = logging.getLogger(__name__)
 SHOTS = 24
+TOUCHES = 3
 WAY = """Keep clear of the arm, and take everything out from under it as it lies folded. Keep a hand near its
 power plug: pulling that is the emergency stop, and the arm then falls. Ctrl-C stops it and holds it still."""
 
@@ -43,7 +45,7 @@ def connect(cfg: So101Config) -> Servos:
 def _camera(cfg: So101Config):
     from .camera import UsbCamera
 
-    return UsbCamera(cfg.camera)
+    return UsbCamera(cfg.camera, tuple(cfg.camera_size), cfg.camera_setup)
 
 
 def with_look(cal: Calibration, cfg: So101Config) -> Calibration:
@@ -57,6 +59,8 @@ def with_look(cal: Calibration, cfg: So101Config) -> Calibration:
 
 
 def make_arm(servos, cfg: So101Config, cal: Calibration) -> Arm:
+    if hasattr(servos, "map"):  # plan within what this arm's joints were calibrated for, not only the model's
+        model.narrow(*(end[:5] + cal.zero for end in servos.map.ends()))
     return Arm(servos, Limits(speed=cfg.speed, table_z=cal.table_z), cal.eye.in_hand[:3, 3], cal.zero)
 
 
@@ -104,54 +108,117 @@ def make_board(cfg: So101Config) -> None:
           "sheet flat to the table about 25 cm in front of the arm.")
 
 
-def run_calibration(cfg: So101Config, square_mm: float) -> None:
-    servos, camera = connect(cfg), None
+def plate_finder(url: str):
+    """raw picture -> SAM 3's outlines of plates in it, the likeliest first."""
+    from ..play import check_sam3
+
+    from rua_harness.vision.sam3_client import Sam3Client  # isort: skip
+
+    check_sam3(url)
+    client = Sam3Client(url)
+    return lambda raw: [found.mask for found in client.segment(raw, text="plate", min_score=0.15)]
+
+
+def run_calibration(cfg: So101Config, sam3_url: str, sheet_mm: float | None = None) -> None:
+    """On the plate, or with `sheet_mm` on the printed sheet with squares of that size."""
+    segment = None if sheet_mm else plate_finder(sam3_url)
+    servos, camera, touches = connect(cfg), None, []
     try:
         camera = _camera(cfg)
         input("Support the arm: its motors are switched off now. Press Enter. ")
         servos.power(False)
-        print(f"Hold the hand over the sheet so that the camera sees most of it, and keep still for a second. Then "
-              f"move somewhere else: higher, lower, left, right, tipped, and with the wrist turned every way. "
-              f"{SHOTS} pictures. Ctrl-C ends early once there are {MIN_SHOTS}.")
-        collector = Collector(servos, camera, square_mm / 1000)
+        if sheet_mm:
+            collector, shots, least = Collector(servos, camera, sheet_mm / 1000), SHOTS, MIN_SHOTS
+        else:
+            print(f"First the table. Close the jaws by hand and stand the fingertips on the bare table, {TOUCHES} times in "
+                  "different places: in front, to the left, to the right.")
+            for k in range(TOUCHES):
+                input(f"Touch {k + 1} of {TOUCHES}: hold still and press Enter. ")
+                joints = servos.read().joints
+                touches.append((joints[:5], float(joints[5])))
+            input(f"Now put the plate, empty and with nothing else like it near, about 24 cm in front of the arm's base, "
+                  f"and leave it there. It should be {200 * cfg.plate_rim:.1f} cm across and {100 * cfg.plate_height:.1f} cm "
+                  "high; if not, stop and correct configs/so101.yaml. Press Enter. ")
+            # the table may be lower than the arm's foot, on a clamp say
+            table = float(np.mean([on_plate.lowest(*t) for t in touches]))
+            print(f"The table is about {1000 * table:+.0f} mm from the arm's base.")
+            collector = on_plate.PlateCollector(servos, camera, segment, cfg.plate_rim, table + cfg.plate_height, tuple(cfg.camera_size))
+            shots, least = on_plate.SHOTS, on_plate.MIN_SHOTS
+        print(f"Hold the hand 10 to 25 cm above the {collector.thing} so that the camera sees most of it, and keep still until "
+              f"it says so. Then move somewhere else: higher, lower, left, right, tipped, and with the wrist turned every "
+              f"way. {shots} pictures. Ctrl-C ends early once there are {least}.")
         try:
-            while len(collector.shots) < SHOTS:
+            while len(collector.shots) < shots:
                 collector.poll()
                 time.sleep(0.02)
         except KeyboardInterrupt:
-            if len(collector.shots) < MIN_SHOTS:
+            if len(collector.shots) < least:
                 raise
     finally:
         servos.close()
         if camera is not None:
             camera.close()
-    found = calibrate(collector.shots)
+    found = calibrate(collector.shots, tuple(cfg.camera_size)) if sheet_mm else on_plate.calibrate_on_plate(
+        collector.shots, touches, cfg.plate_rim, cfg.plate_height, tuple(cfg.camera_size))
     found.save(cfg.calibration)
     print(f"Something the camera sees on the table is placed within {found.off_mm:.1f} mm (typically; "
-          f"{found.off_mm_95:.1f} mm for 19 in 20). Table {1000 * found.table_z:+.0f} mm from the arm's base. "
+          f"{found.off_mm_95:.1f} mm at worst). Table {1000 * found.table_z:+.0f} mm from the arm's base. "
           f"Joint zeros off by {', '.join(f'{v:+.1f}' for v in np.degrees(found.zero[1:4]))} degrees.")
     if not found.good:
-        print("That is more than the bowl allows. Check that the sheet is flat, the square's size right and the "
-              "camera's screws tight, and do it again with more varied poses.")
+        print(f"That is more than the bowl allows. Check that the {collector.thing} didn't move, its size is right and the "
+              "camera's screws are tight, and do it again with more varied poses.")
     found = with_look(found, cfg)
     print(f"From where it looks, the camera sees {found.shown:.0%} of the work area. Saved to {cfg.calibration}.")
 
 
-def check(cfg: So101Config, square_mm: float) -> None:
-    """Moves: to the start pose, to look, and to three corners of the sheet that it points at."""
+def check(cfg: So101Config, sam3_url: str, sheet_mm: float | None = None) -> None:
+    """Moves: to the start pose, to look, and to three places on the plate's rim (or corners of the sheet)."""
+    segment = None if sheet_mm else plate_finder(sam3_url)
     cal = with_look(Calibration.load(cfg.calibration), cfg)
     servos, camera = connect(cfg), None
     try:
         camera = _camera(cfg)
-        point_at_board(make_arm(servos, cfg, cal), camera, cal, cfg, square_mm / 1000)
+        targets = sheet_corners(cal, sheet_mm / 1000) if sheet_mm else rim_places(cal, cfg, segment)
+        point_at(make_arm(servos, cfg, cal), camera, cal, cfg, targets)
     finally:
         servos.close()
         if camera is not None:
             camera.close()
 
 
-def point_at_board(arm: Arm, camera, cal: Calibration, cfg: So101Config, square: float, *, ask: bool = True) -> list[np.ndarray]:
-    """The three points on the table it pointed at."""
+def sheet_corners(cal: Calibration, square: float):
+    """Finds in the look's picture what to point at: three far corners where black squares meet."""
+    def find(raw: np.ndarray, joints: np.ndarray) -> list[np.ndarray]:
+        found = find_board(raw, square)
+        if found is None:
+            return []
+        camera_at = cal.eye.pose(model.hand(joints[:5]))
+        pixels, corners = found
+        out = []
+        for k in {int(np.argmin(corners.sum(axis=1))), int(np.argmax(corners.sum(axis=1))), int(np.argmax(corners[:, 0] - corners[:, 1]))}:
+            ray = camera_at[:3, :3] @ cal.eye.lens.rays(pixels[k:k + 1])[0]
+            out.append(camera_at[:3, 3] + ray * (cal.table_z - camera_at[2, 3]) / ray[2])
+        return out
+
+    return find
+
+
+def rim_places(cal: Calibration, cfg: So101Config, segment):
+    """The same on the plate: its rim to the left, to the right, toward the arm and in between."""
+    def find(raw: np.ndarray, joints: np.ndarray) -> list[np.ndarray]:
+        hand, high = model.hand(joints[:5]), cal.table_z + cfg.plate_height
+        pixels = on_plate.find_plate(segment(raw), joints[:5], joints[5], cfg.plate_rim, high, cal.eye)
+        if pixels is None:
+            return []
+        middle = on_plate.middle_of(pixels, cal.eye, hand, high)
+        return [np.array([*(middle + cfg.plate_rim * np.array(way)), high]) 
+                for way in ((0, 1), (0, -1), (-1, 0), (-0.7, 0.7), (-0.7, -0.7))]
+
+    return find
+
+
+def point_at(arm: Arm, camera, cal: Calibration, cfg: So101Config, find, *, ask: bool = True) -> list[np.ndarray]:
+    """Points at the places `find` finds in the look's picture, and returns them."""
     from .server import So101Server
 
     server = So101Server(arm, camera, cal, _area(cfg, cal.table_z), model_table_z=cal.table_z)
@@ -160,29 +227,32 @@ def point_at_board(arm: Arm, camera, cal: Calibration, cfg: So101Config, square:
         server.op_open("", 0)
         arm.follow(arm.swing(np.append(cal.look, 0.0)))
         arm.servos.sleep(0.5)
-        camera_at, raw = cal.eye.pose(arm.hand()), camera.read()
+        joints, raw = arm.joints(), camera.read()
         picture = Path(cfg.calibration).parent / "look.jpg"
         cv2.imwrite(str(picture), cv2.cvtColor(raw, cv2.COLOR_RGB2BGR))
         print(f"What it sees from its look pose: {picture}")
-        found = find_board(raw, square)
-        if found is None:
-            print("The sheet isn't in sight, so there is nothing to point at.")
-            return pointed
-        pixels, corners = found
-        for k in {int(np.argmin(corners.sum(axis=1))), int(np.argmax(corners.sum(axis=1))), int(np.argmax(corners[:, 0] - corners[:, 1]))}:
-            ray = camera_at[:3, :3] @ cal.eye.lens.rays(pixels[k:k + 1])[0]
-            at = camera_at[:3, 3] + ray * (cal.table_z - camera_at[2, 3]) / ray[2]
-            pose = server.home_pose()
-            pose[:3, 3] = at + [0, 0, 0.05]
-            arm.goto(pose, 0.0)
-            pose[2, 3] = cal.table_z + model.TIP_BELOW + 0.005
-            arm.goto(pose, 0.0)
+        for at in find(raw, joints):
+            if len(pointed) == 3:
+                break
+            over, down = server.home_pose(), server.home_pose()
+            over[:3, 3], down[:3, 3] = at + [0, 0, 0.05], at + [0, 0, model.TIP_BELOW + 0.005]
+            way, _, _ = server._plan(over, 0.0)  # or as high over it as the arm gets
+            if way is None or not arm.reach(down, 0.0).ok:
+                continue
+            arm.follow(way)
+            try:
+                arm.goto(down, 0.0)
+            except OutOfReach:
+                continue
             pointed.append(at)
             if ask:
-                input("The closed fingertips should be just above a corner where black squares meet. How far off is it? "
-                      "(More than 5 mm: calibrate again.) Enter for the next. ")
-            pose[2, 3] += 0.05
-            arm.goto(pose, 0.0)
+                input("The closed fingertips should be just above the plate's rim (on the sheet: a corner where black squares "
+                      "meet). How far off is it? (More than 1 cm: calibrate again.) Enter for the next. ")
+            way, _, _ = server._plan(over, 0.0)
+            if way is not None:
+                arm.follow(way)
+        if not pointed:
+            print("What it should point at isn't in sight.")
         server.op_home()
     return pointed
 
@@ -194,7 +264,7 @@ def play_once(cfg: StudyConfig, servos, camera, generator, instruction: str, *, 
     from ..gateway import RecordingGateway
     from ..gripper_only import LIBERO_TABLE_Z
     from .server import So101Server
-    from .session import GIVE_UP_AFTER, play
+    from .session import GIVE_UP_AFTER, play, scale
 
     so101 = cfg.so101
     cal = with_look(Calibration.load(so101.calibration), so101)
@@ -202,7 +272,8 @@ def play_once(cfg: StudyConfig, servos, camera, generator, instruction: str, *, 
                         seed=1000 * cfg.seed)  # each turn adds its number
     gateway = RecordingGateway(generator, PromptRenderer(cfg.model.teacher), sampling, GIVE_UP_AFTER)
     arm = make_arm(servos, so101, cal)
-    server = So101Server(arm, camera, cal, _area(so101, cal.table_z), model_table_z=LIBERO_TABLE_Z, shift_x=so101.shift_x)
+    server = So101Server(arm, camera, cal, _area(so101, cal.table_z), model_table_z=LIBERO_TABLE_Z, shift_x=so101.shift_x,
+                         scale=scale(so101))
     folder = Path(so101.output) / time.strftime("%Y%m%d-%H%M%S")
     with moving(arm, ask=ask):
         episode = play(server, gateway, cfg.play, so101, instruction, folder)
@@ -249,16 +320,21 @@ def play_simulated(cfg: StudyConfig, model_spec: str, instruction: str, attempts
     """The first attempt has the bowl on the right and the plate on the left, the others have them anywhere."""
     from ...generate import make_generator
     from . import sim
+    from .session import shapes
 
     off = {"mount_off_deg": 3.0, "mount_off_m": 0.004, "zero_off_deg": 1.5, "slack_deg": 0.15}
     so101 = replace(cfg.so101, calibration="data/so101/simulated.json")
     calibrate_simulated(so101, off)
-    colour = sim.RED_BOWL if "red" in instruction else sim.BOWL
+    dishes = [replace(item, rim=shape.rim_radius, base=shape.base_radius, height=shape.height)
+              for item, shape in zip((sim.RED_BOWL if "red" in instruction else sim.BOWL, sim.PLATE), shapes(so101))]
     generator, solved = make_generator(model_spec), 0
-    layouts = itertools.chain([((0.25, -0.09), (0.23, 0.08))], random_layouts(0))
+    if so101.bowl_rim + so101.plate_rim > 0.145:  # too wide to stand anywhere else
+        layouts = itertools.repeat(((0.24, -0.10), (0.24, 0.10)))
+    else:
+        layouts = itertools.chain([((0.25, -0.09), (0.23, 0.08))], random_layouts(0))
     for k, (bowl, plate) in enumerate(itertools.islice(layouts, attempts)):
         print(f"Attempt {k + 1} of {attempts}: bowl at ({bowl[0]:.3f}, {bowl[1]:.3f}), plate at ({plate[0]:.3f}, {plate[1]:.3f})", flush=True)
-        world = sim.World({"bowl": (colour, *bowl), "plate": (sim.PLATE, *plate)}, **off)
+        world = sim.World({"bowl": (dishes[0], *bowl), "plate": (dishes[1], *plate)}, **off)
         camera = sim.SimCamera(world)
         episode = play_once(replace(cfg, so101=so101, seed=cfg.seed + k), sim.SimServos(world), camera, generator, instruction)
         camera.close()

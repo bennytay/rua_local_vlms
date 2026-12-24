@@ -2,7 +2,7 @@
 
 Same operations, same replies (rua_harness.benches.armserver), answered in this process. Positions cross
 here between the arm's own frame and the one the model works in, which is shifted so that the table and the
-work area have the coordinates they had in training. Steps are counted as the simulator would count the
+work area have the coordinates they had in training, and shrunk if the bowl is wider than the one there. Steps are counted as the simulator would count the
 same motion, whatever time the arm takes.
 """
 
@@ -38,9 +38,11 @@ LOWEST_CLAMP_M = 0.06  # a point too high to reach is lowered, but not below thi
 
 class So101Server:
     def __init__(self, arm: Arm, camera, calibration: Calibration, area: Area, *, model_table_z: float,
-                 shift_x: float = 0.0):
+                 shift_x: float = 0.0, scale: float = 1.0):
         self.arm, self.camera, self.cal, self.area = arm, camera, calibration, area
-        self.shift = np.array([shift_x, 0.0, model_table_z - calibration.table_z])
+        # a metre is `scale` metres to the model; the work area's middle stays where it is without that
+        self.scale, middle = scale, area.middle[0]
+        self.shift = np.array([shift_x + (1 - scale) * middle, 0.0, model_table_z - scale * calibration.table_z])
         self.look_joints = np.asarray(calibration.look, float)
         self.like = rotation_of(90.0, 0.0, 0.0)  # which way round the hand was last asked to be
         self.steps, self.horizon, self.success = 0, 0, False
@@ -66,14 +68,14 @@ class So101Server:
 
     def to_model(self, pose: np.ndarray) -> np.ndarray:
         out = np.array(pose, float)
-        out[:3, 3] += self.shift
+        out[:3, 3] = self.scale * out[:3, 3] + self.shift
         return out
 
     def to_arm(self, pose) -> np.ndarray:
         out = np.array(pose, float)
         if out.shape != (4, 4) or not np.isfinite(out).all():
             raise SimRefused("a pose is a finite 4x4 matrix")
-        out[:3, 3] -= self.shift
+        out[:3, 3] = (out[:3, 3] - self.shift) / self.scale
         return out
 
     def proprio(self) -> dict:
@@ -150,7 +152,7 @@ class So101Server:
 
     def op_arc(self, center, axis, angle, grip=None, dry_run: bool = False, speed=None) -> dict:
         axis = np.asarray(axis, float) / np.linalg.norm(axis)
-        center = np.asarray(center, float) - self.shift
+        center = (np.asarray(center, float) - self.shift) / self.scale
         start = self.arm.tool(self.arm.goal)
         start[:3, :3] = model.same_way(start[:3, :3], self.like)
 

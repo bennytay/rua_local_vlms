@@ -184,3 +184,46 @@ def test_an_arm_calibrated_with_the_board_puts_the_bowl_on_the_plate(sim, tmp_pa
     bowl, plate = world.where("bowl"), world.where("plate")
     assert np.linalg.norm((bowl - plate)[:2]) < 0.03 and 0.003 < bowl[2] < 0.02
     assert episode.success and 0 < episode.meta["steps"] < 220
+
+
+def test_the_plate_does_instead_of_a_sheet(sim):
+    """A 720p camera with another lens than its maker says, and a table below the arm's foot."""
+    from rua_vlm.robot.fake_sam3 import by_text
+    from rua_vlm.robot.so101 import plate
+    from rua_vlm.robot.so101.camera import Eye, Lens
+
+    size, table = (1280, 720), -0.02
+    usual = Eye.nominal(size)
+    eye = Eye(Lens(usual.lens.k * [[1.2, 1, 1.02], [1, 1.2, 0.97], [1, 1, 1]], usual.lens.d, size), usual.in_hand)
+    world = sim.World({"plate": (sim.PLATE, 0.24, 0.0)}, table_z=table, eye=eye, mount_off_deg=4.0, mount_off_m=0.005,
+                      zero_off_deg=2.0, slack_deg=0.15, seed=1)
+    servos, random, touches = sim.SimServos(world), np.random.default_rng(1), []
+    jaw = model.jaw_of(0.0)
+    for x, y in ((0.24, 0.0), (0.28, 0.08), (0.2, -0.08)):
+        down = np.eye(4)
+        down[:3, :3], down[:3, 3] = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], (x, y, table + 0.0059)
+        touches.append((model.inverse(down, 0.0).q - world.zero[:5], jaw))
+    collector = plate.PlateCollector(servos, sim.SimCamera(world), lambda raw: by_text(raw, "plate"), sim.PLATE.rim,
+                                     table + sim.PLATE.height, size, say=lambda _: None)
+    for _ in range(3000):
+        q = np.radians(random.uniform([-25, -80, -20, 30, -150], [25, 10, 70, 95, 155]))
+        view = eye.pose(model.hand(q))
+        to = np.array([0.24, 0.0, table]) - view[:3, 3]
+        if (not model.within_limits(q) or model.clearance(q) < 0 or model.tool(q, 0.0)[2, 3] < 0.05
+                or to @ view[:3, 2] < math.cos(math.radians(30)) * np.linalg.norm(to)):
+            continue
+        world.place(np.append(q, 0.2))
+        for _ in range(2):
+            world.data.time += 1.0
+            collector.poll()
+        if len(collector.shots) == plate.SHOTS:
+            break
+    found = plate.calibrate_on_plate(collector.shots, touches, sim.PLATE.rim, sim.PLATE.height, size)
+    look = np.radians([0, -59, 30, 90, -90])
+    true, ours = world.eye.pose(model.hand(look + world.zero[:5])), found.eye.pose(model.hand(look + found.zero))
+    for at in ((0.2, -0.1, table), (0.28, 0.0, table), (0.2, 0.1, table)):
+        pixel = world.eye.lens.pixels(((np.array(at) - true[:3, 3]) @ true[:3, :3])[None])
+        ray = ours[:3, :3] @ found.eye.lens.rays(pixel)[0]
+        hit = ours[:3, 3] + ray * (found.table_z - ours[2, 3]) / ray[2]
+        assert np.linalg.norm(hit - at) < 0.012  # with the joints' zeros in it, which the arm's motions cancel
+    assert found.good and abs(found.table_z - table) < 0.008

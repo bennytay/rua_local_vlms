@@ -31,6 +31,7 @@ AMONG_THINGS = 0.07  # m above the table
 TIP_CLEAR = 0.002  # m kept between the fingertips and the table
 ARRIVED_M, SETTLED_M = 0.010, 0.002
 SETTLE_S = 1.2
+LAID_M = 0.03  # near enough to where it lay to switch off
 JAW_BEHIND = math.radians(7)  # the jaw stopped on something
 HOLDS = 0.0007  # jaws told to close that stay this much (m) farther apart than when empty hold something
 SQUEEZE = math.radians(12)  # how far past the touch the jaw's goal is set, which is what grips
@@ -330,7 +331,8 @@ class Arm:
         self.gripping = False
         here = self.joints()
         self.goal[5] = here[5]
-        if not self.follow(self.swing(self.rest)).reached:
+        moved = self.follow(self.swing(self.rest))
+        if not moved.reached and moved.off_m > LAID_M:  # lying on something, it is held up a little there
             raise ServoError("the arm could not get back to where it lay: something is in its way")
         self.power_off()
 

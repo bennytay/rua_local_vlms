@@ -191,9 +191,9 @@ def cmd_so101(args, cfg: StudyConfig) -> None:
     elif args.action == "board":
         so101.make_board(cfg.so101)
     elif args.action == "calibrate":
-        so101.run_calibration(cfg.so101, args.square_mm)
+        so101.run_calibration(cfg.so101, cfg.play.sam3_url, args.sheet_mm)
     elif args.action == "check":
-        so101.check(cfg.so101, args.square_mm)
+        so101.check(cfg.so101, cfg.play.sam3_url, args.sheet_mm)
     else:
         if args.sim:
             so101.play_simulated(cfg, args.model, args.task, args.attempts)
@@ -251,7 +251,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--label", default="")
     s = command("so101", cmd_so101, "the real arm")
     s.add_argument("action", choices=["cameras", "board", "calibrate", "check", "play"])
-    s.add_argument("--square-mm", type=float, default=33.0, help="calibrate, check: a square of the printed sheet, as measured")
+    s.add_argument("--sheet-mm", type=float, help="calibrate, check: use the printed sheet, a square of which measures this (33)")
     s.add_argument("--model", help="play: as for eval")
     s.add_argument("--task", default="pick up the black bowl and place it on the plate", help="play: what to do")
     s.add_argument("--sim", action="store_true", help="play: on the simulated arm")

@@ -103,6 +103,12 @@ def angle_between(a: np.ndarray, b: np.ndarray) -> float:
     return math.acos(max(-1.0, min(1.0, (float(np.trace(a.T @ b)) - 1) / 2)))
 
 
+def narrow(low: np.ndarray, high: np.ndarray) -> None:
+    """For an arm that turns less far than the model."""
+    LIMITS[:, 0] = np.maximum(LIMITS[:, 0], low)
+    LIMITS[:, 1] = np.minimum(LIMITS[:, 1], high)
+
+
 def within_limits(q, margin: float = LIMIT_MARGIN) -> bool:
     return bool(np.all(q >= LIMITS[:, 0] + margin) and np.all(q <= LIMITS[:, 1] - margin))
 
