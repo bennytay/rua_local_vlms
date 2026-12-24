@@ -48,6 +48,7 @@ class So101Server:
         self.look_joints = np.asarray(calibration.look, float)
         self.like = rotation_of(90.0, 0.0, 0.0)  # which way round the hand was last asked to be
         self.table_colour = None
+        self.came_from: list[np.ndarray] = []
         self.steps, self.horizon, self.success = 0, 0, False
         self.seconds = 0.0  # the harness reads it; time in here is the arm's, not a simulator's
 
@@ -256,21 +257,35 @@ class So101Server:
         return self._picture("wrist", self.cal.eye.view(raw, hand, rotation_, WRIST_FOV, stretch=self.scale), hand, joints[5])
 
     def op_look(self) -> dict:
-        """Up to where the camera sees the whole work area, a picture, and back. Uses no steps."""
-        came_from = self.arm.goal.copy()
+        """Up to where the camera sees the whole work area, and a picture. Uses no steps. `op_back` ends it."""
+        self.came_from = [self.arm.goal.copy()]
         self._lift()
-        lifted = self.arm.goal.copy()
+        self.came_from.insert(0, self.arm.goal.copy())
         try:
             self._must(self.arm.follow(self.arm.swing(np.append(self.look_joints, LOOK_JAW))))
             self.arm.servos.sleep(0.3)  # shaking
             joints = self.arm.joints()
             hand, raw = model.hand(joints[:5]), self.camera.read()
-            self._must(self.arm.follow(self.arm.swing(lifted)))
-            self._must(self.arm.follow(self.arm.swing(came_from)))
         except OutOfReach as exc:
             raise ServoError(f"the arm can't go and look: {exc}") from exc
-        return {**self._picture("agentview", picture(self.cal.eye, raw, hand, self.area, self.scale), hand, joints[5]),
-                "proprio": self.proprio()}
+        return self._picture("agentview", picture(self.cal.eye, raw, hand, self.area, self.scale), hand, joints[5])
+
+    def op_back(self) -> dict:
+        """To where the hand was before it went to look."""
+        try:
+            for joints in self.came_from:
+                self._must(self.arm.follow(self.arm.swing(joints)))
+        except OutOfReach as exc:
+            raise ServoError(f"the arm can't go back from looking: {exc}") from exc
+        return {"proprio": self.proprio()}
+
+    def leave(self) -> None:
+        """Up and away from the things on the table, before the arm lies down."""
+        try:
+            self._lift()
+            self.arm.follow(self.arm.swing(np.append(self.look_joints, self.arm.goal[5])))
+        except OutOfReach as exc:
+            log.warning("the arm lies down from where it is: %s", exc)
 
     @staticmethod
     def _must(moved) -> None:

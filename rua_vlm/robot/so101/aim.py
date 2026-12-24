@@ -19,10 +19,9 @@ import math
 
 import numpy as np
 
-from .session import Placed, So101Host, opening_of
+from .session import AROUND_M, Placed, So101Host, off, opening_of
 
 ASIDE_M = 0.01  # less than this isn't sideways
-AROUND_M = 0.02  # a target this far outside a thing is still meant for it
 LOW_M = 0.035  # a target less than this above a rim is a way down into the bowl, not one over it
 OVER_M = 0.045  # above the rim, where the hand can go sideways
 DEEP_M = 0.014  # below the rim, where the jaws grip the wall
@@ -33,7 +32,6 @@ class AimedHost(So101Host):
     """All lengths are the model's (see `session.scale`)."""
 
     def __init__(self, session, opened, **kwargs):
-        self.held: tuple[np.ndarray, tuple] | None = None  # the hand from the middle of the bowl's foot, its angles
         self.low = False  # beside a wall: straight up first
         super().__init__(session, opened, **kwargs)
 
@@ -44,7 +42,7 @@ class AimedHost(So101Host):
         # the harness checks and reads the arguments; nothing moves
         aim = np.array(super()._goto(xyz, by=by, **plain, dry_run=True).target, float)
         plate = self._plate()
-        if self.holding and self.held and plate and _off(aim, plate) < plate.shape.rim_radius + AROUND_M:
+        if self.holding and self.held and plate and off(aim, plate) < plate.shape.rim_radius + AROUND_M:
             return self._over_plate(aim[2], plate, grip, speed)
         opens = self._width() > 0.5 * self.finger_stroke_m if grip is None else opening_of(grip) > 0.5
         if not self.holding and opens and self._bowl_at(aim) and self.moved:
@@ -63,16 +61,9 @@ class AimedHost(So101Host):
         plate = self._plate()
         if self.holding and self.held and plate and opening_of(opening) > 0.05:
             middle = self._tcp()[:3, 3] - self.held[0]
-            if _off(middle, plate) < plate.shape.rim_radius:
+            if off(middle, plate) < plate.shape.rim_radius:
                 self._over_plate(self.table_z, plate, None, None)
-        out = super()._gripper(opening)
-        self.held = None
-        if out.holding:
-            at = self._tcp()[:3, 3]
-            bowl = self._bowl_at(at)
-            if bowl:
-                self.held = at - [bowl.x, bowl.y, self.table_z], self.asked
-        return out
+        return super()._gripper(opening)
 
     def _plate(self) -> Placed | None:
         return next((o for o in self.objects if o.shape.words == "plate"), self.plate)
@@ -82,9 +73,9 @@ class AimedHost(So101Host):
 
     def _bowl_at(self, aim: np.ndarray) -> Placed | None:
         """The bowl that a hand sent there would go into."""
-        near = [o for o in self.objects if o.shape.words == "bowl" and _off(aim, o) < o.shape.rim_radius + AROUND_M
+        near = [o for o in self.objects if o.shape.words == "bowl" and off(aim, o) < o.shape.rim_radius + AROUND_M
                 and aim[2] < self._top(o) + LOW_M]
-        return min(near, key=lambda o: _off(aim, o), default=None)
+        return min(near, key=lambda o: off(aim, o), default=None)
 
     def _rim(self, bowl: Placed, plate: Placed | None) -> tuple[np.ndarray | None, str]:
         first = 1 if (plate.y if plate else 0) > bowl.y else -1
@@ -126,7 +117,3 @@ class AimedHost(So101Host):
         out = super()._goto(at, **how)
         out.steps += steps
         return out
-
-
-def _off(point, thing: Placed) -> float:
-    return math.hypot(point[0] - thing.x, point[1] - thing.y)
