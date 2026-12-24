@@ -185,11 +185,13 @@ def fit_lens(shots: list[Shot], size: tuple[int, int] = SIZE, rounds: int = 40) 
     return _lens(lens, size), [_pose(p) for p in poses], float(np.sqrt(np.mean(errors**2)))
 
 
-def _least_squares(residuals, x: np.ndarray, rounds: int = 60) -> np.ndarray:
-    """Levenberg-Marquardt with numerical slopes; large residuals weigh less (Huber)."""
+def _least_squares(residuals, x: np.ndarray, rounds: int = 60, sure: int = 0) -> np.ndarray:
+    """Levenberg-Marquardt with numerical slopes; large residuals weigh less (Huber), but not the last `sure` ones."""
     def weighted(x):
         r = residuals(x)
-        return r * np.sqrt(np.minimum(1.0, 2.0 / np.maximum(np.abs(r), 1e-12)))
+        share = np.minimum(1.0, 2.0 / np.maximum(np.abs(r), 1e-12))
+        share[len(r) - sure:] = 1.0
+        return r * np.sqrt(share)
 
     r, damping = weighted(x), 1e-3
     for _ in range(rounds):
@@ -280,6 +282,7 @@ class Collector:
 
     STILL, STILL_S = math.radians(0.25), 0.6
     NEW = math.radians(7)
+    thing = "sheet"
 
     def __init__(self, servos, camera, square: float, say=print):
         self.servos, self.camera, self.square, self.say = servos, camera, square, say
@@ -288,7 +291,8 @@ class Collector:
 
     def poll(self) -> bool:
         """Call in a loop; True when a shot was taken."""
-        q, now = self.servos.read().joints[:5], self.servos.now()
+        q, now = self.servos.read().joints, self.servos.now()
+        q, jaw = q[:5], q[5]
         if self._last is None or np.abs(q - self._last).max() > self.STILL:
             self._last, self._since = q, now
             return False
@@ -297,17 +301,22 @@ class Collector:
         if any(np.abs(q - s.joints).max() < self.NEW for s in self.shots):
             self._tell("got this one: move on")
             return False
-        found = find_board(self.camera.read(), self.square)
+        raw = self.camera.read()
         after = self.servos.read().joints[:5]
         if np.abs(after - q).max() > self.STILL:
             return False
-        if found is None:
-            self._tell("the camera doesn't see enough of the board from here")
+        shot = self.find(raw, (q + after) / 2, float(jaw))
+        if shot is None:
+            self._tell(f"the camera doesn't see enough of the {self.thing} from here")
             return False
-        self.shots.append(Shot((q + after) / 2, *found))
+        self.shots.append(shot)
         self._told = ""
-        self.say(f"picture {len(self.shots)}: {len(found[0])} corners")
+        self.say(f"picture {len(self.shots)}")
         return True
+
+    def find(self, raw: np.ndarray, joints: np.ndarray, jaw: float) -> Shot | None:
+        found = find_board(raw, self.square)
+        return found and Shot(joints, *found)
 
     def _tell(self, text: str) -> None:
         if text != self._told:

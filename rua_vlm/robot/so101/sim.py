@@ -53,7 +53,8 @@ PLATE = Item("plate", 0.069, 0.045, 0.017, (0.92, 0.92, 0.92), 0.25)
 class World:
     def __init__(self, items: dict[str, tuple[Item, float, float]] | None = None, *, table_z: float = 0.0,
                  board: tuple[float, float, float] | None = None, mount_off_deg: float = 0.0, mount_off_m: float = 0.0,
-                 zero_off_deg: float = 0.0, slack_deg: float = 0.0, seed: int = 0):
+                 zero_off_deg: float = 0.0, slack_deg: float = 0.0, seed: int = 0,
+                 eye: Eye | None = None):
         """`items`: name -> (what, x, y). `board`: x, y and yaw of the calibration sheet. The rest is how far
         the arm is from its nominal self: the camera's mounting, the joints' zeros, the play in the gears."""
         if not ARM_XML.exists():
@@ -77,6 +78,7 @@ class World:
             self._dish(spec, name, item, x, y, table_z)
         if board:
             self._sheet(spec, board, table_z)
+        self.eye = eye or Eye.nominal()
         self.eye = self._mounted(mount_off_deg, mount_off_m)
         pose = self.eye.in_hand @ CV_TO_GL
         spec.body("gripper").add_camera(name="wrist", pos=pose[:3, 3], quat=_quat(pose[:3, :3]),
@@ -94,7 +96,7 @@ class World:
         self.place(np.append(np.radians([0, -95, 85, 70, 0]), 0.2))
 
     def _mounted(self, off_deg: float, off_m: float) -> Eye:
-        eye = Eye.nominal()
+        eye = self.eye
         in_hand = eye.in_hand.copy()
         if off_deg or off_m:
             axis = self.random.normal(size=3)

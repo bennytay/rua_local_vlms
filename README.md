@@ -63,8 +63,9 @@ The arm is played through the same tools the models were trained with, using onl
 `rua so101` sets it up and runs it, on the Mac the arm is plugged into. **It has only run on a simulated arm so
 far**, with a script in the model's place: set the first runs up as if it will do something unexpected.
 
-You need an SO-101 follower, a 1920x1080 wide-angle camera of 32x32 mm on the official wrist mount (it is set up
-for the InnoMaker U20CAM-1080P), a printed sheet, and a bowl and plate the size of LIBERO's or measured by you.
+You need an SO-101 follower, a wide-angle USB camera on the official 32x32 wrist mount (written for the InnoMaker
+U20CAM-1080P, whose figures are the starting point; the calibration finds the real ones), and one bowl and one round
+plate, measured with a ruler.
 
 ```
 bash infra/setup_mac.sh && source .venv-mac/bin/activate
@@ -74,18 +75,22 @@ alias arm='rua --config configs/so101.yaml so101'
 
 1. **Joints.** If the arm was never calibrated with LeRobot: `lerobot-calibrate
    --robot.type=so101_follower --robot.port=<port> --robot.id=<name>`. That file is found by itself.
-2. **Camera.** `arm cameras` saves a picture from each camera; set `so101.camera` in `configs/so101.yaml`.
-3. **Sheet.** `arm board` makes a PDF. Print it at 100 %, measure a square, tape it flat 25 cm in front of the arm.
-4. **Calibrate** (3 minutes): `arm calibrate --square-mm 33`. The motors are off and you move the hand over the
-   sheet; it takes 24 pictures. It finds the lens, the camera's place on the hand and the table's height, and says
-   how many millimetres off it is. Do it again whenever the camera or the arm has been moved.
-5. **Check:** `arm check --square-mm 33`. The arm moves: it looks at the table, then points at three corners
-   of the sheet. Go on when it is within 5 mm.
-6. **Play:** take the sheet away, measure your bowl and plate into `configs/so101.yaml`, put them 17 to 31 cm from
-   the arm's base with nothing under the folded arm. SAM 3 runs in a second terminal, then the model plays:
+2. **Camera.** `arm cameras` saves a picture from each camera; set `so101.camera` in `configs/so101.yaml` to its
+   number, or on a Mac to its name. If macOS doesn't offer 1920x1080 for it, set `so101.camera_size: [1280, 720]`.
+   `so101.camera_setup` is a command to run once the camera is open, for one that needs its exposure set.
+3. **Sizes.** Measure the bowl and the plate into `configs/so101.yaml`. SAM 3 runs in a second terminal from here on:
+   `python -m rua_vlm.robot.sam3_mac` (first ask for access to huggingface.co/facebook/sam3 and `hf auth login`).
+4. **Calibrate** (5 minutes): `arm calibrate`, the motors off. You stand the closed fingertips on the table three times,
+   then put the plate 24 cm in front of the arm and hold the hand still above it in 16 places. It finds the lens, the
+   camera's place on the hand and the table's height, and says how many millimetres off it is. In simulation things
+   end up 1 to 3 mm from where they are. Do it again whenever the camera or the arm has been moved.
+5. **Check:** `arm check`, the plate still there. The arm moves: it looks at the table, then points at up to three
+   places on the plate's rim. Go on when it is within 1 cm.
+   (A printed sheet is more accurate, under 1 mm: `arm board` makes it; add `--sheet-mm 33` to both commands.)
+6. **Play:** put the bowl and plate 17 to 31 cm from the middle of the arm's base, not touching, with nothing under
+   the folded arm. A 16 cm bowl and a 22 cm plate fit at 24 cm in front, 11 cm to one side and 10 cm to the other.
 
    ```
-   python -m rua_vlm.robot.sam3_mac     # first ask for access to huggingface.co/facebook/sam3 and `hf auth login`
    rua mac export --model <checkpoint folder>       # once: writes runs/mac/models/4bit, 8bit and bf16
    arm play --model mlx:runs/mac/models/4bit --task "pick up the black bowl and place it on the plate"
    ```

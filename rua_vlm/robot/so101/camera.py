@@ -8,7 +8,11 @@ would take, looking any way we like: turning a camera about its own centre loses
 
 from __future__ import annotations
 
+import json
 import math
+import os
+import shlex
+import subprocess
 import time
 from dataclasses import dataclass
 
@@ -134,11 +138,21 @@ def covered(view: View, hand: np.ndarray, parts: list[np.ndarray], grow: int = 9
     return cv2.dilate(out, np.ones((grow, grow), np.uint8)) > 0
 
 
+def camera_number(name: str) -> int:
+    """OpenCV knows a Mac's cameras by their place in the order of their ids, which macOS lists with their names."""
+    listed = subprocess.run(["system_profiler", "SPCameraDataType", "-json"], capture_output=True, text=True, timeout=30)
+    cameras = sorted(json.loads(listed.stdout or "{}").get("SPCameraDataType", []), key=lambda c: c.get("spcamera_unique-id", ""))
+    found = [k for k, c in enumerate(cameras) if c.get("_name") == name]
+    if len(found) != 1:
+        raise CameraError(f"{len(found)} cameras are called {name!r}; there are: {', '.join(c.get('_name', '?') for c in cameras) or 'none'}")
+    return found[0]
+
+
 class UsbCamera:
     """The real one. `read` gives a picture taken after the call, not one waiting in the driver."""
 
-    def __init__(self, index: int | str, size: tuple[int, int] = SIZE):
-        self.capture = cv2.VideoCapture(index)
+    def __init__(self, index: int | str, size: tuple[int, int] = SIZE, setup: str = ""):
+        self.capture = cv2.VideoCapture(camera_number(index) if isinstance(index, str) and not index.isdigit() else int(index))
         if not self.capture.isOpened():
             raise CameraError(f"camera {index} does not open. On a Mac, allow the camera for your terminal app in "
                               "System Settings > Privacy & Security > Camera; `rua so101 cameras` lists what is there")
@@ -147,7 +161,12 @@ class UsbCamera:
         self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
         self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.size = size
-        deadline = time.monotonic() + 3.0  # exposure and white balance settle
+        self._frame()
+        if setup:
+            done = subprocess.run([os.path.expanduser(w) for w in shlex.split(setup)], capture_output=True, text=True, timeout=30)
+            if done.returncode:
+                raise CameraError(f"so101.camera_setup failed: {(done.stderr or done.stdout).strip()[-300:]}")
+        deadline = time.monotonic() + (6.0 if setup else 3.0)  # exposure and white balance settle
         while time.monotonic() < deadline:
             self._frame()
 
@@ -157,7 +176,7 @@ class UsbCamera:
             raise CameraError("the camera stopped sending pictures: check its cable")
         if (frame.shape[1], frame.shape[0]) != tuple(self.size):
             raise CameraError(f"the camera sends {frame.shape[1]}x{frame.shape[0]}, not {self.size[0]}x{self.size[1]}: "
-                              "is it the right one? `rua so101 cameras` lists them")
+                              "is it the right one? `rua so101 cameras` lists them, and so101.camera_size sets the size")
         return frame
 
     def read(self) -> np.ndarray:

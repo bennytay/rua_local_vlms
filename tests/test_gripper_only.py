@@ -77,7 +77,7 @@ def test_a_bowl_its_colour_hides_is_found_as_a_bowl():
         score = {"black bowl": 0.05, "bowl": 0.8, "red cup": 0.15}[text]
         return [Found(m, score, int(m.sum())) for m in (bowl, blob)]
 
-    host = SimpleNamespace(_sam=sam, shapes=(BOWL,), table_z=0.0)
+    host = SimpleNamespace(steep=False, _sam=sam, shapes=(BOWL,), table_z=0.0)
     host._known = lambda *args: GripperOnlyHost._known(host, *args)
     view = SimpleNamespace(camera=cam, robot=np.zeros((512, 512), bool))
     found = GripperOnlyHost._segment(host, view, text="black bowl")

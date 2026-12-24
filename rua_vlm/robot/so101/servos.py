@@ -62,6 +62,10 @@ class JointMap:
         out[5] = JAW_CLOSED + (ticks[5] - self.low[5]) / (self.high[5] - self.low[5]) * (JAW_OPEN - JAW_CLOSED)
         return out
 
+    def ends(self) -> tuple[np.ndarray, np.ndarray]:
+        """The least and greatest angles."""
+        return self.angles(self.low), self.angles(self.high)
+
     def ticks(self, angles: np.ndarray) -> np.ndarray:
         out = np.asarray(angles, float) / TICK + self.middle
         out[5] = self.low[5] + (angles[5] - JAW_CLOSED) / (JAW_OPEN - JAW_CLOSED) * (self.high[5] - self.low[5])

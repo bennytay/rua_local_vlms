@@ -64,11 +64,13 @@ class Placed:
     y: float
 
 
-def fit_rim(mask: np.ndarray, camera: Camera, shape: Shape, table_z: float, ignore: np.ndarray) -> tuple[Placed, float] | None:
+def fit_rim(mask: np.ndarray, camera: Camera, shape: Shape, table_z: float, ignore: np.ndarray,
+            steep: bool = False) -> tuple[Placed, float] | None:
     """Where the object stands, and how badly (m) its rim fits the outline.
 
     Seen from above, a bowl's outline is its rim: a circle of known radius at a known height. Edge pixels at
     the picture's border or against the robot are not the rim and are left out, so a part of it is enough.
+    `steep`: the wall may stick out under the rim, as a bowl's with straight sides does when seen from beside it.
     """
     inside = np.pad(mask, 1)
     inner = inside[:-2, 1:-1] & inside[2:, 1:-1] & inside[1:-1, :-2] & inside[1:-1, 2:]
@@ -95,8 +97,34 @@ def fit_rim(mask: np.ndarray, camera: Camera, shape: Shape, table_z: float, igno
         centre = centre + step
         if np.linalg.norm(step) < 1e-5:
             break
+    if steep:
+        return _fit_rim_and_foot(rim, centre, camera, shape, table_z)
     misfit = float(np.median(np.abs(np.linalg.norm(rim - centre, axis=1) - shape.rim_radius)))
     return Placed(shape, float(centre[0]), float(centre[1])), misfit
+
+
+def _fit_rim_and_foot(edge: np.ndarray, centre: np.ndarray, camera: Camera, shape: Shape, table_z: float) -> tuple[Placed, float]:
+    """`fit_rim` to the outline of rim and foot together, at the rim's height: the hull of two circles, the foot's
+    being smaller there and nearer the camera."""
+    high = camera.position[2] - table_z
+    share = (high - shape.height) / high
+    at = np.linspace(0, 1, 15)[:, None]
+
+    def off(c):
+        foot = camera.position[:2] + share * (c - camera.position[:2])
+        middles = c + at * (foot - c)
+        radii = shape.rim_radius + at[:, 0] * (share * shape.base_radius - shape.rim_radius)
+        return (np.linalg.norm(edge[:, None] - middles, axis=2) - radii).min(axis=1)
+
+    for _ in range(30):
+        r = off(centre)
+        weight = 1 / np.maximum(1.0, np.abs(r) / 0.003)
+        slopes = np.stack([(off(centre + d) - r) / 1e-5 for d in np.eye(2) * 1e-5], axis=1)
+        step = np.linalg.lstsq(slopes * weight[:, None], -r * weight, rcond=None)[0]
+        centre = centre + step
+        if np.linalg.norm(step) < 1e-5:
+            break
+    return Placed(shape, float(centre[0]), float(centre[1])), float(np.median(np.abs(off(centre))))
 
 
 def map_depth(camera: Camera, table_z: float, objects: list[Placed]) -> np.ndarray:
@@ -149,6 +177,7 @@ class GripperOnlyHost(LiberoHost):
     shapes: tuple[Shape, ...] = LIBERO_SHAPES
     look_from: tuple[float, float, float] = (0.55, 0.0, 0.42)
     table_z: float = LIBERO_TABLE_Z
+    steep = False  # see fit_rim
 
     def __init__(self, session, opened, **kwargs):
         self.kept: DepthView | None = None  # the picture that stands in for agentview
@@ -180,7 +209,7 @@ class GripperOnlyHost(LiberoHost):
 
     def _known(self, found: list, view: DepthView, shape: Shape) -> tuple[list, list[Placed]]:
         """The outlines that fit the shape's rim, and where those objects stand."""
-        fits = [(s, fit_rim(s.mask, view.camera, shape, self.table_z, view.robot)) for s in found if s.area >= MIN_PIXELS]
+        fits = [(s, fit_rim(s.mask, view.camera, shape, self.table_z, view.robot, self.steep)) for s in found if s.area >= MIN_PIXELS]
         fits = [(s, fit[0]) for s, fit in fits if fit is not None and fit[1] <= MAX_MISFIT_M]
         return [s for s, _ in fits], [placed for _, placed in fits]
 
