@@ -1,6 +1,6 @@
 """Put the trained 2B models on Hugging Face, with the cards in docs/model-cards/.
 
-    python infra/publish_models.py sft=checkpoints/sft semi-opd=checkpoints/semi_opd sft-mlx-8bit=runs/mac/models/8bit
+    python infra/publish_models.py sft=checkpoints/sft semi-opd=checkpoints/semi_opd
 
 Needs HF_TOKEN with write access. A new page is private until its files are up. Only the files a model needs are
 copied: no optimiser or trainer state. The weights are uploaded as they are.
