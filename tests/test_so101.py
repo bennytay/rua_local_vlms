@@ -7,6 +7,7 @@ arm and is skipped without MuJoCo, the arm's model (infra/setup_so101_sim.sh) or
 import json
 import math
 import os
+import sys
 import threading
 import tty
 from pathlib import Path
@@ -81,6 +82,7 @@ def calibration_file(folder: Path, homing: int = -300) -> Path:
     return path
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS gives a pseudo-terminal no 1 Mbaud")
 def test_the_servos_are_read_and_driven_over_their_cable(tmp_path):
     pytest.importorskip("scservo_sdk")
     fake = FakeServos()
@@ -98,6 +100,7 @@ def test_the_servos_are_read_and_driven_over_their_cable(tmp_path):
     servos.close()
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS gives a pseudo-terminal no 1 Mbaud")
 def test_another_arms_calibration_is_refused(tmp_path):
     pytest.importorskip("scservo_sdk")
     fake = FakeServos()

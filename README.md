@@ -88,7 +88,7 @@ alias arm='rua --config configs/so101.yaml so101'
    places on the plate's rim. Go on when it is within 1 cm.
    (A printed sheet is more accurate, under 1 mm: `arm board` makes it; add `--sheet-mm 33` to both commands.)
 6. **Play:** put the bowl and plate 17 to 31 cm from the middle of the arm's base, not touching, with nothing under
-   the folded arm. A 16 cm bowl and a 22 cm plate fit at 24 cm in front, 11 cm to one side and 10 cm to the other.
+   the folded arm. A 16 cm bowl and a 22 cm plate fit at 22 cm in front, the bowl 13 cm to the right and the plate 12 cm to the left, handles pointing away from the arm (set `work_x: [0.12, 0.36]` and `work_y: [-0.23, 0.24]`).
 
    ```
    rua mac export --model <checkpoint folder>       # once: writes runs/mac/models/4bit, 8bit and bf16

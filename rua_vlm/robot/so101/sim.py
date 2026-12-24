@@ -43,6 +43,7 @@ class Item:
     height: float
     rgb: tuple[float, float, float]
     mass: float = 0.08
+    handle: float | None = None  # where a loop sticks out of the rim (rad, 0 is away from the arm), 3 cm long
 
 
 BOWL = Item("bowl", 0.056, 0.026, 0.053, (0.05, 0.05, 0.05))
@@ -139,6 +140,12 @@ class World:
                 body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, mass=item.mass / 6 / pieces, quat=_quat(turn),
                               pos=[middle * math.cos(a), middle * math.sin(a), (z0 + z1) / 2],
                               size=[thick, r1 * math.tan(math.pi / pieces), length / 2], **look)
+
+        if item.handle is not None:
+            turn = _turn(np.array([0, 0, 1.0]), item.handle)
+            for out, side, size in ((0.013, 0.013, [0.015, 0.003, 0.003]), (0.013, -0.013, [0.015, 0.003, 0.003]), (0.027, 0, [0.003, 0.016, 0.003])):
+                body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, mass=0.003, quat=_quat(turn), size=size,
+                              pos=turn @ [item.rim + out, side, item.height - 0.004], **look)
 
     @staticmethod
     def _sheet(spec, board, table_z: float) -> None:

@@ -109,9 +109,9 @@ class So101Host(GripperOnlyHost):
 
             def right(outline, shape=shape) -> bool:
                 off = self._off(outline, view, shape)
-                if off is None:  # part of it, or no such thing at all
-                    return not (self.holding and view.cam == "wrist")
-                others = (self._off(outline, view, other) for other in self.shapes if other is not shape)
+                others = [self._off(outline, view, other) for other in self.shapes if other is not shape]
+                if off is None:  # part of it, or no such thing at all, or the other thing: two orange dishes look alike
+                    return not (self.holding and view.cam == "wrist") and not any(o is not None and o < ELSEWHERE_M for o in others)
                 return off < min([ELSEWHERE_M, *(o for o in others if o is not None)])
 
             found = [o for o in found if right(o)]
@@ -156,8 +156,9 @@ class So101Host(GripperOnlyHost):
     def _bowl_on_plate(self) -> bool:
         if not self.carried or self.plate is None:
             return False
-        return any(math.hypot(o.x - self.plate.x, o.y - self.plate.y) < ON_PLATE_M
-                   for o in self.objects if o.shape.words == "bowl")
+        # the plate may have been pushed away: where it is seen now counts, and only if it isn't, where it was
+        plates = [o for o in self.objects if o.shape.words == "plate"] or [self.plate]
+        return any(math.hypot(o.x - p.x, o.y - p.y) < ON_PLATE_M for p in plates for o in self.objects if o.shape.words == "bowl")
 
 
 class So101Session(LiberoSession):

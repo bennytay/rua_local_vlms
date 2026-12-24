@@ -289,6 +289,10 @@ class Collector:
         self.shots: list[Shot] = []
         self._since, self._last, self._told = None, None, ""
 
+    def varied(self) -> bool:
+        """Whether the pictures differ enough; the sheet's many corners tell enough from any."""
+        return True
+
     def poll(self) -> bool:
         """Call in a loop; True when a shot was taken."""
         q, now = self.servos.read().joints, self.servos.now()

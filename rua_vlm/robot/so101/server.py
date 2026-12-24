@@ -45,6 +45,7 @@ class So101Server:
         self.shift = np.array([shift_x + (1 - scale) * middle, 0.0, model_table_z - scale * calibration.table_z])
         self.look_joints = np.asarray(calibration.look, float)
         self.like = rotation_of(90.0, 0.0, 0.0)  # which way round the hand was last asked to be
+        self.table_colour = None
         self.steps, self.horizon, self.success = 0, 0, False
         self.seconds = 0.0  # the harness reads it; time in here is the arm's, not a simulator's
 
@@ -233,8 +234,10 @@ class So101Server:
     def _picture(self, name: str, view: View, hand: np.ndarray, jaw: float) -> dict:
         robot = covered(view, hand, model.hand_parts(jaw)) | ~view.seen
         size = view.seen.shape[0]
-        # the corners the lens doesn't reach: the table's colour rather than black, which looks like a thing
-        view.image[~view.seen] = np.median(view.image[view.seen & ~robot][::7], axis=0) if (view.seen & ~robot).any() else 128
+        # what the lens doesn't reach: the table's colour rather than black, which looks like a thing
+        if (view.seen & ~robot).any() and (name == "agentview" or self.table_colour is None):
+            self.table_colour = np.median(view.image[view.seen & ~robot][::7], axis=0)
+        view.image[~view.seen] = 128 if self.table_colour is None else self.table_colour
         return {"obs": {"step": self.steps, "images": {name: view.image}, "robot": {name: robot}, "cameras": {name: {
             "focal": view.k[0, 0], "k": view.k, "pose": self.to_model(view.pose @ CV_TO_GL), "width": size,
             "height": size}}}}
