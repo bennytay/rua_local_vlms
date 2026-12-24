@@ -27,7 +27,7 @@ from rua_harness.vision.cameras import Camera  # isort: skip
 from rua_harness.vision.rgbd import DepthView  # isort: skip
 
 from ...config import PlayConfig, So101Config  # isort: skip
-from ..gripper_only import LIBERO_SHAPES, LIBERO_TABLE_Z, MIN_SCORE, GripperOnlyHost, Placed, Shape, map_depth  # isort: skip
+from ..gripper_only import LIBERO_SHAPES, LIBERO_TABLE_Z, MIN_SCORE, GripperOnlyHost, Placed, Shape, fit_rim, map_depth  # isort: skip
 from . import arm as arm_module  # isort: skip
 from .server import So101Server  # isort: skip
 
@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 ON_PLATE_M = 0.03  # between the middles of bowl and plate
 NEAR_M, FAR_M = 0.17, 0.31  # where the arm works well
 ELSEWHERE_M = 0.03  # an outline this far from where the thing stands is of something else
+UNLIKE = 1.15  # two sizes differing by this factor are told apart by their outlines
 SAME_OUTLINE = 0.8  # shared part of two outlines that are of one thing
 FLAT = LIBERO_SHAPES[1].height
 WALL_M = 0.006
@@ -51,9 +52,9 @@ def shapes(cfg: So101Config) -> tuple[Shape, Shape]:
 def scale(cfg: So101Config) -> float:
     """The 2B tends to grasp 4 cm from a bowl's middle, whatever the bowl measures: right for the one it was
     trained with, inside a wider one. So with a wide bowl everything it is told is shrunk until the bowl has that
-    size, and what it says is stretched again."""
+    size, or a little less so that the open jaws' outer one clears the rim by more, and what it says is stretched again."""
     known = LIBERO_SHAPES[0].rim_radius
-    return known / cfg.bowl_rim if cfg.bowl_rim > 1.15 * known else 1.0
+    return 0.9 * known / cfg.bowl_rim if cfg.bowl_rim > 1.15 * known else 1.0
 
 
 def full_name(shape: Shape, instruction: str) -> str:
@@ -78,6 +79,21 @@ class So101Host(GripperOnlyHost):
     def _slipped(self, moved: bool = True) -> list[str]:
         self.carried |= bool(self.holding and moved)
         return super()._slipped(moved)
+
+    def _known(self, found: list, view: DepthView, shape: Shape) -> tuple[list, list[Placed]]:
+        """Without those that another shape fits better, where the two look different in size from here: a big
+        plate's outline can just pass for a smaller bowl's."""
+        def misfit(outline, shape) -> float:
+            fit = fit_rim(outline.mask, view.camera, shape, self.table_z, view.robot, self.steep)
+            return fit[1] if fit else math.inf
+
+        def looks(shape) -> float:
+            high = view.camera.position[2] - self.table_z
+            return shape.rim_radius * high / max(high - shape.height, 0.01)
+
+        others = [o for o in self.shapes if max(looks(o), looks(shape)) > UNLIKE * min(looks(o), looks(shape))]
+        kept = [(o, p) for o, p in zip(*super()._known(found, view, shape)) if all(misfit(o, shape) <= misfit(o, other) for other in others)]
+        return [o for o, _ in kept], [p for _, p in kept]
 
     def _place(self, view: DepthView) -> list[Placed]:
         if self.scene is None:

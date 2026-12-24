@@ -66,6 +66,8 @@ def best_look(eye: Eye, area: Area) -> tuple[np.ndarray, float]:
             for wrist in np.radians(np.arange(-90, 93, 10)):
                 for roll in (math.pi / 2, -math.pi / 2):
                     q = np.array([0.0, lift, elbow, wrist, roll])
+                    if not model.within_limits(q, 0.0):
+                        continue
                     hand = model.hand(q)
                     camera = eye.pose(hand)[:3, 3]
                     if model.tool(q, 0.0)[2, 3] < area.z + 0.09 or camera[2] < area.z + 0.2:

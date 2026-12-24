@@ -11,7 +11,7 @@ import json
 import math
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -47,18 +47,19 @@ class JointMap:
     low: np.ndarray
     high: np.ndarray
     homing: np.ndarray
+    zero: np.ndarray = field(default_factory=lambda: np.zeros(6))  # rad, added to what the file makes of the ticks
 
     @classmethod
-    def load(cls, path: str | Path) -> JointMap:
+    def load(cls, path: str | Path, roll_zero_deg: float = 0.0) -> JointMap:
         data = json.loads(Path(path).read_text())
         missing = [m for m in MOTORS if m not in data]
         if missing:
             raise ServoError(f"{path} is not an SO-101 calibration: no {', '.join(missing)}")
         low, high, homing = (np.array([float(data[m][key]) for m in MOTORS]) for key in ("range_min", "range_max", "homing_offset"))
-        return cls((low + high) / 2, low, high, homing)
+        return cls((low + high) / 2, low, high, homing, np.radians([0, 0, 0, 0, roll_zero_deg, 0]))
 
     def angles(self, ticks: np.ndarray) -> np.ndarray:
-        out = (ticks - self.middle) * TICK
+        out = (ticks - self.middle) * TICK + self.zero
         out[5] = JAW_CLOSED + (ticks[5] - self.low[5]) / (self.high[5] - self.low[5]) * (JAW_OPEN - JAW_CLOSED)
         return out
 
@@ -67,7 +68,7 @@ class JointMap:
         return self.angles(self.low), self.angles(self.high)
 
     def ticks(self, angles: np.ndarray) -> np.ndarray:
-        out = np.asarray(angles, float) / TICK + self.middle
+        out = (np.asarray(angles, float) - self.zero) / TICK + self.middle
         out[5] = self.low[5] + (angles[5] - JAW_CLOSED) / (JAW_OPEN - JAW_CLOSED) * (self.high[5] - self.low[5])
         return np.clip(np.rint(out), self.low, self.high).astype(int)
 

@@ -115,6 +115,8 @@ class So101Config:
     camera: int | str = 0  # its number (`rua so101 cameras`) or, on a Mac, its name: numbers change as others come and go
     camera_size: tuple[int, ...] = (1920, 1080)  # of its pictures; the calibration holds for this size only
     camera_setup: str = ""  # a command to run once the camera is open, such as one that sets its exposure
+    camera_other_side: bool = False  # it is on the hand's other side than the official mount: the moving jaw is on the left of its picture
+    roll_zero_deg: float = 0.0  # added to the wrist's turn as the joint file has it, if that was made with the hand turned
     calibration: str = "data/so101/calibration.json"  # what `rua so101 calibrate` writes
     # The bowl and plate, measured with a ruler: radius at the rim and of the foot, height from table to rim.
     bowl_rim: float = 0.056

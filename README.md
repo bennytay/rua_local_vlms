@@ -78,6 +78,9 @@ alias arm='rua --config configs/so101.yaml so101'
 2. **Camera.** `arm cameras` saves a picture from each camera; set `so101.camera` in `configs/so101.yaml` to its
    number, or on a Mac to its name. If macOS doesn't offer 1920x1080 for it, set `so101.camera_size: [1280, 720]`.
    `so101.camera_setup` is a command to run once the camera is open, for one that needs its exposure set.
+   In its picture the fingers come in from the bottom. If the moving jaw is on the left, the camera is on the other side
+   of the hand than the official mount: set `so101.camera_other_side: true`. If the joint file was made with the wrist
+   turned, set `so101.roll_zero_deg` to what is missing (90, say).
 3. **Sizes.** Measure the bowl and the plate into `configs/so101.yaml`. SAM 3 runs in a second terminal from here on:
    `python -m rua_vlm.robot.sam3_mac` (first ask for access to huggingface.co/facebook/sam3 and `hf auth login`).
 4. **Calibrate** (5 minutes): `arm calibrate`, the motors off. You stand the closed fingertips on the table three times,
